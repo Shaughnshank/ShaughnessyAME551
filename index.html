@@ -24,6 +24,7 @@ import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
 import { StereoEffect } from 'three/addons/effects/StereoEffect.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 // ---------- Renderer / scene / camera ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -37,8 +38,8 @@ document.body.appendChild(vrButton);
 
 const scene = new THREE.Scene();
 
-const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 100);
-camera.position.set(0, 3.2, 4);
+const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 1000);
+camera.position.set(0, 28, 55);
 
 // Everything the player "stands in" lives under the rig; move the rig to move the player in VR.
 const rig = new THREE.Group();
@@ -59,17 +60,25 @@ renderer.xr.addEventListener('sessionend', () => {
 
 // Desktop fallback (mouse orbit); ignored while in an XR session.
 const controls = new OrbitControls(camera, renderer.domElement);
-controls.target.set(0, 2.5, -13);
+controls.target.set(0, 8, -45);
 controls.update();
 
-// ---------- Concert venue ----------
-// Layout (meters): the stage is at -z, facing +z toward the crowd; balconies wrap the sides and rear. The VR player starts on stage (see sessionstart).
-const ROOM = { x0: -17, x1: 17, z0: -17.5, z1: 22, h: 14 };
-const STAGE = { w: 18, d: 8, h: 1.2, zc: -13 }; // front edge at z = -9
-const DECK_Y = 4.5;
+// ---------- Stadium venue ----------
+// Layout (meters): an open-air elliptical bowl around a field. The main stage is at the -z end facing +z, with the
+// field crowd in front of it. The VR player starts on stage (see placeSpectator).
+const STAGE = { w: 44, d: 18, h: 2.2, zc: -60 };
+STAGE.front = STAGE.zc + STAGE.d / 2; // z = -51
+const SPOT_Z = STAGE.front - 4;       // where the performers stand
+const BOWL = { a: 50, b: 82 };        // inner edge of the stands: x and z semi-axes of the ellipse
 
-scene.background = new THREE.Color(0x07060b);
-scene.fog = new THREE.FogExp2(0x0a0812, 0.012);
+// Walkable stage deck, shrunk by margin
+function onStage(x, z, margin) {
+  return Math.abs(x) <= STAGE.w / 2 - margin && z >= STAGE.zc - STAGE.d / 2 + 1.5 && z <= STAGE.front - margin;
+}
+const obstacles = []; // stage props the player can't walk through: [xMin, xMax, zMin, zMax]
+
+scene.background = new THREE.Color(0x04050c);
+scene.fog = new THREE.FogExp2(0x070814, 0.0035);
 
 function box(w, h, d, color, x, y, z, { parent = scene, emissive = 0, roughness = 0.6, metalness = 0.1, shadow = false } = {}) {
   const mesh = new THREE.Mesh(
@@ -89,112 +98,171 @@ const glow = (w, h, d, color, x, y, z, parent = scene) => {
   return mesh;
 };
 
-// Lighting: dim ambient + a shadow-casting spot on the performers + colored fill over the crowd
-scene.add(new THREE.HemisphereLight(0x6a6aa0, 0x201018, 0.6));
+// ----- Lighting: night sky ambience, a shadow-casting key on the performers, colored washes -----
+scene.add(new THREE.HemisphereLight(0x5060a0, 0x14101c, 0.9));
+const moon = new THREE.DirectionalLight(0x8899ff, 0.35);
+moon.position.set(-60, 120, 40);
+scene.add(moon);
 
-const keyLight = new THREE.SpotLight(0xfff2e0, 400, 0, 0.45, 0.6, 2);
-keyLight.position.set(0, 10, -5);
-keyLight.target.position.set(0, 1.4, STAGE.zc);
+const keyLight = new THREE.SpotLight(0xfff2e0, 2500, 0, 0.22, 0.6, 2);
+keyLight.position.set(0, 28, STAGE.front + 6);
+keyLight.target.position.set(0, STAGE.h + 1.4, SPOT_Z);
 keyLight.castShadow = true;
 keyLight.shadow.mapSize.set(1024, 1024);
 scene.add(keyLight, keyLight.target);
 
-const fillPink = new THREE.PointLight(0xff3dcb, 250, 45, 2);
-fillPink.position.set(-9, 8, -2);
-const fillBlue = new THREE.PointLight(0x3d6bff, 250, 45, 2);
-fillBlue.position.set(9, 8, -2);
+// decay 0 = no distance falloff, so these read at stadium scale
+const fillPink = new THREE.PointLight(0xff3dcb, 1.2, 140, 0);
+fillPink.position.set(-30, 25, -20);
+const fillBlue = new THREE.PointLight(0x3d6bff, 1.2, 140, 0);
+fillBlue.position.set(30, 25, -20);
 scene.add(fillPink, fillBlue);
 
-// Room shell: one inside-out box (+x, -x, ceiling, floor, +z, -z)
-const wallMat = new THREE.MeshStandardMaterial({ color: 0x4a1f1c, roughness: 0.9, side: THREE.BackSide });
-const roomW = ROOM.x1 - ROOM.x0, roomD = ROOM.z1 - ROOM.z0;
-const room = new THREE.Mesh(new THREE.BoxGeometry(roomW, ROOM.h, roomD), [
-  wallMat, wallMat,
-  new THREE.MeshStandardMaterial({ color: 0x1b1620, roughness: 1, side: THREE.BackSide }),
-  new THREE.MeshStandardMaterial({ color: 0x15141a, roughness: 0.55, side: THREE.BackSide }),
-  wallMat, wallMat,
-]);
-room.position.set(0, ROOM.h / 2, (ROOM.z0 + ROOM.z1) / 2);
-room.receiveShadow = true;
-scene.add(room);
-
-// Ceiling beams and wall trim (gold)
-const GOLD = 0x8a6a2a;
-for (let z = ROOM.z0 + 3; z < ROOM.z1; z += 4) box(roomW, 0.4, 0.35, GOLD, 0, ROOM.h - 0.2, z, { roughness: 0.4, metalness: 0.5 });
-for (const sx of [-1, 1]) {
-  box(0.2, 0.3, roomD, GOLD, sx * (ROOM.x1 - 0.1), 11, (ROOM.z0 + ROOM.z1) / 2, { roughness: 0.4, metalness: 0.5 });
-
-  // Arched stained-glass windows above the balconies
-  for (let z = -11; z < 20; z += 5.6) {
-    const win = new THREE.Group();
-    win.position.set(sx * (ROOM.x1 - 0.06), 8.5, z);
-    win.rotation.y = -sx * Math.PI / 2;
-    const glass = new THREE.MeshBasicMaterial({ color: 0x3a4496 });
-    win.add(new THREE.Mesh(new THREE.PlaneGeometry(2.2, 4), glass));
-    const arch = new THREE.Mesh(new THREE.CircleGeometry(1.1, 24, 0, Math.PI), glass);
-    arch.position.y = 2;
-    win.add(arch);
-    scene.add(win);
-  }
-}
-
-// Balconies: deck, ornate fascia, rail, columns
-const columns = [];
-function balcony(x0, x1, z0, z1, frontAxis, frontPos) {
-  const w = x1 - x0, d = z1 - z0, cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
-  box(w, 0.3, d, 0x2a2024, cx, DECK_Y, cz);
-  // fascia / rail run along the edge that faces the floor
-  const fw = frontAxis === 'x' ? 0.3 : w, fd = frontAxis === 'x' ? d : 0.3;
-  const fx = frontAxis === 'x' ? frontPos : cx, fz = frontAxis === 'z' ? frontPos : cz;
-  box(fw, 1.0, fd, 0xd9c9a0, fx, DECK_Y - 0.35, fz, { roughness: 0.5 });
-  box(fw, 0.12, fd, 0xb08a3a, fx, DECK_Y - 0.9, fz, { roughness: 0.4, metalness: 0.5 });
-  box(fw + 0.05, 0.9, fd + 0.05, 0xd9c9a0, fx, DECK_Y + 0.6, fz, { roughness: 0.5 });
-  box(fw + 0.1, 0.1, fd + 0.1, 0xb08a3a, fx, DECK_Y + 1.1, fz, { roughness: 0.4, metalness: 0.5 });
-  // columns under the front edge
-  const n = Math.floor((frontAxis === 'x' ? d : w) / 7) + 1;
+// ----- Sky -----
+{
+  const n = 1500, pos = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {
-    const t = n === 1 ? 0.5 : i / (n - 1);
-    const px = frontAxis === 'x' ? frontPos : x0 + 2 + t * (w - 4);
-    const pz = frontAxis === 'z' ? frontPos : z0 + 1 + t * (d - 2);
-    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, DECK_Y - 0.2, 12), new THREE.MeshStandardMaterial({ color: GOLD, roughness: 0.4, metalness: 0.5 }));
-    col.position.set(px, (DECK_Y - 0.2) / 2, pz);
-    scene.add(col);
-    columns.push({ x: px, z: pz });
+    const u = Math.random() * Math.PI * 2, v = Math.random() * 0.9 + 0.08; // upper hemisphere
+    pos.set([450 * Math.cos(u) * Math.cos(v * Math.PI / 2), 450 * Math.sin(v * Math.PI / 2), 450 * Math.sin(u) * Math.cos(v * Math.PI / 2)], i * 3);
   }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  scene.add(new THREE.Points(g, new THREE.PointsMaterial({ color: 0xffffff, size: 1.4, fog: false })));
 }
-balcony(ROOM.x0, -11.5, -8, 16.5, 'x', -11.5);  // left
-balcony(11.5, ROOM.x1, -8, 16.5, 'x', 11.5);    // right
-balcony(ROOM.x0, ROOM.x1, 16.5, ROOM.z1, 'z', 16.5); // rear
 
-// ----- Stage -----
-box(STAGE.w, STAGE.h, STAGE.d, 0x18161d, 0, STAGE.h / 2, STAGE.zc);
+// ----- Field -----
+const field = new THREE.Mesh(new THREE.CircleGeometry(1, 96), new THREE.MeshStandardMaterial({ color: 0x15301c, roughness: 1 }));
+field.scale.set(BOWL.a, BOWL.b, 1);
+field.rotation.x = -Math.PI / 2;
+field.receiveShadow = true;
+scene.add(field);
+// Protective floor tiles under the field crowd
+box(86, 0.04, 100, 0x1c1c22, 0, 0.02, 1, { roughness: 0.8 });
 
+// ----- Stadium bowl: stepped elliptical stands, LED ribbon, roof ring with floodlights -----
+const SEGS = 160;
+const ellipse = (theta, off) => [(BOWL.a + off) * Math.cos(theta), (BOWL.b + off) * Math.sin(theta)];
+
+// Stepped tier: each row is a riser (vertical) + tread (horizontal), all the way round
+function stands(off0, rows, depth, y0, rise, color) {
+  const pos = [];
+  const quad = (a, b, c, d) => pos.push(...a, ...b, ...c, ...a, ...c, ...d);
+  for (let j = 0; j < SEGS; j++) {
+    const t0 = (j / SEGS) * Math.PI * 2, t1 = ((j + 1) / SEGS) * Math.PI * 2;
+    for (let i = 0; i < rows; i++) {
+      const o = off0 + i * depth, y = y0 + i * rise, yPrev = i === 0 ? 0 : y - rise;
+      const [ax, az] = ellipse(t0, o), [bx, bz] = ellipse(t1, o);
+      const [cx, cz] = ellipse(t0, o + depth), [dx, dz] = ellipse(t1, o + depth);
+      quad([ax, yPrev, az], [ax, y, az], [bx, y, bz], [bx, yPrev, bz]); // riser
+      quad([ax, y, az], [cx, y, cz], [dx, y, dz], [bx, y, bz]);         // tread
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.computeVertexNormals();
+  const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color, roughness: 0.9, side: THREE.DoubleSide }));
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+}
+// Vertical elliptical band (walls, fascia, LED ribbon)
+function ellipseWall(off, y0, y1, material) {
+  const pos = [];
+  for (let j = 0; j < SEGS; j++) {
+    const [ax, az] = ellipse((j / SEGS) * Math.PI * 2, off), [bx, bz] = ellipse(((j + 1) / SEGS) * Math.PI * 2, off);
+    pos.push(ax, y0, az, ax, y1, az, bx, y1, bz, ax, y0, az, bx, y1, bz, bx, y0, bz);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.computeVertexNormals();
+  const mesh = new THREE.Mesh(g, material);
+  scene.add(mesh);
+  return mesh;
+}
+// Flat elliptical ring (roof)
+function ellipseRing(off0, off1, y, material) {
+  const pos = [];
+  for (let j = 0; j < SEGS; j++) {
+    const t0 = (j / SEGS) * Math.PI * 2, t1 = ((j + 1) / SEGS) * Math.PI * 2;
+    const [ax, az] = ellipse(t0, off0), [bx, bz] = ellipse(t1, off0), [cx, cz] = ellipse(t0, off1), [dx, dz] = ellipse(t1, off1);
+    pos.push(ax, y, az, cx, y, cz, dx, y, dz, ax, y, az, dx, y, dz, bx, y, bz);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.computeVertexNormals();
+  const mesh = new THREE.Mesh(g, material);
+  scene.add(mesh);
+  return mesh;
+}
+
+const TIERS = {
+  lower: { off: 2, rows: 24, depth: 0.85, y: 2, rise: 0.45 },
+  upper: { off: 27, rows: 26, depth: 0.85, y: 16, rise: 0.62 },
+};
+const concrete = new THREE.MeshStandardMaterial({ color: 0x2a2c36, roughness: 0.95, side: THREE.DoubleSide });
+stands(TIERS.lower.off, TIERS.lower.rows, TIERS.lower.depth, TIERS.lower.y, TIERS.lower.rise, 0x1d2440);
+stands(TIERS.upper.off, TIERS.upper.rows, TIERS.upper.depth, TIERS.upper.y, TIERS.upper.rise, 0x2a1d40);
+ellipseWall(0, 0, TIERS.lower.y, concrete);                                     // field wall
+ellipseRing(0, TIERS.lower.off, TIERS.lower.y - 0.01, concrete);                 // walkway in front of row 1
+const lowerTop = TIERS.lower.y + (TIERS.lower.rows - 1) * TIERS.lower.rise;
+const lowerBack = TIERS.lower.off + TIERS.lower.rows * TIERS.lower.depth;
+ellipseRing(lowerBack, TIERS.upper.off, lowerTop, concrete);                     // concourse
+ellipseWall(TIERS.upper.off - 0.05, lowerTop, TIERS.upper.y, concrete);          // upper tier fascia
+const ribbon = ellipseWall(TIERS.upper.off - 0.15, lowerTop + 1.2, TIERS.upper.y - 0.6, new THREE.MeshBasicMaterial({ color: 0xff3dcb, side: THREE.DoubleSide, fog: false }));
+const upperTop = TIERS.upper.y + (TIERS.upper.rows - 1) * TIERS.upper.rise;
+const upperBack = TIERS.upper.off + TIERS.upper.rows * TIERS.upper.depth;
+ellipseWall(upperBack, 0, upperTop + 10, concrete);                              // outer wall
+ellipseRing(upperBack - 14, upperBack + 0.5, upperTop + 10, new THREE.MeshStandardMaterial({ color: 0x15161d, roughness: 1, side: THREE.DoubleSide })); // roof
+
+// Floodlights under the roof's inner edge
+{
+  const n = 72;
+  const lights = new THREE.InstancedMesh(new THREE.BoxGeometry(1.6, 0.6, 0.6), new THREE.MeshBasicMaterial({ color: 0xfff1cc, fog: false }), n);
+  const m = new THREE.Matrix4();
+  for (let i = 0; i < n; i++) {
+    const [x, z] = ellipse((i / n) * Math.PI * 2, upperBack - 13.5);
+    lights.setMatrixAt(i, m.makeTranslation(x, upperTop + 9.5, z));
+  }
+  scene.add(lights);
+}
+
+// ----- Main stage deck -----
 const checker = document.createElement('canvas');
 checker.width = checker.height = 2;
 const cc = checker.getContext('2d');
 cc.fillStyle = '#c8c8d0'; cc.fillRect(0, 0, 2, 2);
 cc.fillStyle = '#0c0c10'; cc.fillRect(0, 0, 1, 1); cc.fillRect(1, 1, 1, 1);
-const checkerTex = new THREE.CanvasTexture(checker);
-checkerTex.magFilter = THREE.NearestFilter;
-checkerTex.wrapS = checkerTex.wrapT = THREE.RepeatWrapping;
-checkerTex.repeat.set(STAGE.w / 2, STAGE.d / 2); // 1m squares
-checkerTex.colorSpace = THREE.SRGBColorSpace;
-const stageTop = new THREE.Mesh(new THREE.PlaneGeometry(STAGE.w, STAGE.d), new THREE.MeshStandardMaterial({ map: checkerTex, roughness: 0.35 }));
-stageTop.rotation.x = -Math.PI / 2;
-stageTop.position.set(0, STAGE.h + 0.002, STAGE.zc);
-stageTop.receiveShadow = true;
-scene.add(stageTop);
+function checkerMaterial(repeatX, repeatY) {
+  const tex = new THREE.CanvasTexture(checker);
+  tex.magFilter = THREE.NearestFilter;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.MeshStandardMaterial({ map: tex, roughness: 0.35 });
+}
+function stageTop(w, d, x, z) {
+  const top = new THREE.Mesh(new THREE.PlaneGeometry(w, d), checkerMaterial(w / 2, d / 2)); // 1m squares
+  top.rotation.x = -Math.PI / 2;
+  top.position.set(x, STAGE.h + 0.002, z);
+  top.receiveShadow = true;
+  scene.add(top);
+}
 
-const stageEdge = glow(STAGE.w, 0.08, 0.05, 0xff3dcb, 0, STAGE.h - 0.15, STAGE.zc + STAGE.d / 2 + 0.03);
+box(STAGE.w, STAGE.h, STAGE.d, 0x18161d, 0, STAGE.h / 2, STAGE.zc);
+stageTop(STAGE.w, STAGE.d, 0, STAGE.zc);
 
-// Barrier between stage and crowd
-box(STAGE.w, 0.08, 0.08, 0xb8bcc8, 0, 1.1, STAGE.zc + STAGE.d / 2 + 0.6, { roughness: 0.3, metalness: 0.8 });
-for (let x = -STAGE.w / 2; x <= STAGE.w / 2; x += 1.5)
-  box(0.06, 1.1, 0.06, 0xb8bcc8, x, 0.55, STAGE.zc + STAGE.d / 2 + 0.6, { roughness: 0.3, metalness: 0.8 });
+// Color-cycling LED edge along the deck front
+const ledMat = new THREE.MeshBasicMaterial({ color: 0xff3dcb });
+const ledStrip = new THREE.Mesh(new THREE.BoxGeometry(STAGE.w, 0.1, 0.06), ledMat);
+ledStrip.position.set(0, STAGE.h - 0.2, STAGE.front + 0.03);
+scene.add(ledStrip);
 
-// Drum kit on a riser
-const kitZ = STAGE.zc - 2.4;
+// Crowd barrier along the stage front
+box(STAGE.w, 1.1, 0.06, 0xb8bcc8, 0, 0.55, STAGE.front + 1.2, { roughness: 0.3, metalness: 0.8 });
+
+// ----- On-stage gear: drum kit, amps, monitors, mic stands -----
+const kitZ = SPOT_Z - 4;
 box(3.2, 0.3, 2.4, 0x25222c, 0, STAGE.h + 0.15, kitZ);
+obstacles.push([-1.6, 1.6, kitZ - 1.2, kitZ + 1.2]);
 const kit = new THREE.Group();
 kit.position.set(0, STAGE.h + 0.3, kitZ);
 scene.add(kit);
@@ -220,42 +288,54 @@ for (const [x, y, z, r] of [[-0.9, 1.25, 0.2, 0.22], [0.9, 1.3, 0.1, 0.25], [-0.
   stand.position.set(x, y / 2, z);
   kit.add(stand);
 }
-
-// Amps, monitor wedges, mic stands
 for (const sx of [-1, 1]) {
-  box(1.2, 1.6, 0.6, 0x111114, sx * 6.5, STAGE.h + 0.8, STAGE.zc - 2.5, { shadow: true });
-  box(1.0, 1.2, 0.05, 0x2a2a30, sx * 6.5, STAGE.h + 0.8, STAGE.zc - 2.17, { roughness: 1 });
-  box(0.7, 0.35, 0.45, 0x111114, sx * 2.4, STAGE.h + 0.18, STAGE.zc + 3);
+  const ampZ = SPOT_Z - 3;
+  box(1.2, 1.6, 0.6, 0x111114, sx * 7, STAGE.h + 0.8, ampZ, { shadow: true });
+  box(1.0, 1.2, 0.05, 0x2a2a30, sx * 7, STAGE.h + 0.8, ampZ + 0.33, { roughness: 1 });
+  obstacles.push([sx * 7 - 0.6, sx * 7 + 0.6, ampZ - 0.3, ampZ + 0.3]);
+  const monZ = SPOT_Z + 3;
+  box(0.7, 0.35, 0.45, 0x111114, sx * 3.6, STAGE.h + 0.18, monZ);
+  obstacles.push([sx * 3.6 - 0.35, sx * 3.6 + 0.35, monZ - 0.22, monZ + 0.22]);
 }
-for (const x of [-0.9, 0.9]) {
-  box(0.015, 1.5, 0.015, 0x888888, x + 0.1, STAGE.h + 0.75, STAGE.zc + 0.5, { metalness: 0.8 });
-  box(0.04, 0.04, 0.12, 0x222222, x + 0.1, STAGE.h + 1.5, STAGE.zc + 0.45);
+for (const x of [-0.8, 1.0]) {
+  box(0.015, 1.5, 0.015, 0x888888, x, STAGE.h + 0.75, SPOT_Z + 0.5, { metalness: 0.8 });
+  box(0.04, 0.04, 0.12, 0x222222, x, STAGE.h + 1.5, SPOT_Z + 0.45);
 }
 
-// Hanging speaker line arrays
+// ----- Stage structure: towers, roof truss, speaker hangs, wings -----
+const steel = new THREE.MeshStandardMaterial({ color: 0x3a3e48, roughness: 0.5, metalness: 0.5 });
 for (const sx of [-1, 1]) {
-  box(1.2, 5.5, 1.2, 0x0c0c10, sx * 11, 7.8, -9.5, { roughness: 0.8 });
-  for (let i = 0; i < 8; i++) box(1.05, 0.05, 0.02, 0x30303a, sx * 11, 5.4 + i * 0.65, -8.88);
+  box(2, 32, 2, 0x3a3e48, sx * 25, 16, STAGE.front - 1, { metalness: 0.5 });
+  box(2, 32, 2, 0x3a3e48, sx * 25, 16, STAGE.zc - STAGE.d / 2 + 1, { metalness: 0.5 });
+  box(10, 26, 14, 0x0d0e13, sx * 37, 13, STAGE.zc - 2);                     // wings / scaffolding behind the side screens
+  box(2.2, 11, 2.2, 0x0c0c10, sx * 27.5, 20, STAGE.front + 1, { roughness: 0.8 }); // line arrays
+  for (let i = 0; i < 10; i++) box(2, 0.08, 0.02, 0x30303a, sx * 27.5, 15 + i * 1.05, STAGE.front + 2.11);
+}
+for (const z of [STAGE.front - 1, STAGE.zc - STAGE.d / 2 + 1]) {
+  for (const dy of [-0.6, 0.6]) {
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(52, 0.18, 0.18), steel);
+    bar.position.set(0, 31 + dy, z);
+    scene.add(bar);
+  }
 }
 
 // ----- LED screens (canvas-textured, animated) -----
-function makeScreen(w, h, px, py, pz, rotY) {
+function makeScreen(w, h, px, py, pz, rotY, pxPerM = 16) {
   const canvas = document.createElement('canvas');
-  canvas.width = w * 40; canvas.height = h * 40;
+  canvas.width = w * pxPerM; canvas.height = h * pxPerM;
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, fog: false }));
   mesh.position.set(px, py, pz);
   mesh.rotation.y = rotY;
   scene.add(mesh);
-  box(w + 0.3, h + 0.3, 0.1, 0x0a0a0c, 0, 0, -0.07, { parent: mesh }); // frame
+  box(w + 0.6, h + 0.6, 0.2, 0x0a0a0c, 0, 0, -0.12, { parent: mesh }); // frame
   return { ctx: canvas.getContext('2d'), canvas, tex };
 }
-const screenZ = STAGE.zc - STAGE.d / 2 - 0.4;
-const mainScreen = makeScreen(10, 5.6, 0, 5.6, screenZ, 0);
-const leftScreen = makeScreen(3.6, 6.4, -7.4, 5.4, screenZ + 0.6, 0.3);
-const rightScreen = makeScreen(3.6, 6.4, 7.4, 5.4, screenZ + 0.6, -0.3);
-for (let i = 0; i < 11; i++) glow(0.35, 0.18, 0.1, 0xffffff, -5 + i, 8.6, screenZ + 0.1);
+const mainScreen = makeScreen(34, 15, 0, STAGE.h + 12, STAGE.zc - STAGE.d / 2 + 0.6, 0);
+const leftScreen = makeScreen(12, 18, -33, 15, STAGE.zc + 6, 0.35);
+const rightScreen = makeScreen(12, 18, 33, 15, STAGE.zc + 6, -0.35);
+for (let i = 0; i < 17; i++) glow(0.9, 0.4, 0.2, 0xffffff, -16 + i * 2, STAGE.h + 20.2, STAGE.zc - STAGE.d / 2 + 0.7);
 
 function drawPlasma(s, t) {
   const { ctx, canvas: c } = s;
@@ -284,149 +364,326 @@ function drawBars(s, t, hueShift) {
   for (let i = 0; i < n; i++) {
     const level = 0.25 + 0.7 * Math.abs(Math.sin(t * 3 + i * 0.9) * Math.cos(t * 1.7 + i));
     ctx.fillStyle = `hsl(${(hueShift + i * 14 + t * 20) % 360},100%,55%)`;
-    ctx.fillRect(i * bw + 3, c.height * (1 - level), bw - 6, c.height * level);
+    ctx.fillRect(i * bw + 2, c.height * (1 - level), bw - 4, c.height * level);
   }
   s.tex.needsUpdate = true;
 }
 
-// ----- Lighting rig: trusses with moving-head fixtures and visible beams -----
-const trussMat = new THREE.MeshStandardMaterial({ color: 0x555a66, roughness: 0.4, metalness: 0.4 });
-function truss(length, y, z) {
-  for (const dy of [-0.22, 0.22]) {
-    const bar = new THREE.Mesh(new THREE.BoxGeometry(length, 0.08, 0.08), trussMat);
-    bar.position.set(0, y + dy, z);
-    scene.add(bar);
+// ----- Moving-head lights with visible beams: stage roof, and delay towers out in the field -----
+const beamGeos = {};
+function beamGeo(len, radius) {
+  const key = `${len}/${radius}`;
+  if (!beamGeos[key]) {
+    beamGeos[key] = new THREE.ConeGeometry(radius, len, 20, 1, true);
+    beamGeos[key].translate(0, -len / 2, 0); // apex at the fixture, opening downward
   }
-  for (let x = -length / 2; x <= length / 2; x += 0.5) {
-    const web = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.5, 0.04), trussMat);
-    web.position.set(x, y, z);
-    scene.add(web);
-  }
+  return beamGeos[key];
 }
-truss(22, 9, STAGE.zc);
-truss(26, 10, -5);
-truss(22, 9, 6);
-
-const BEAM_LEN = 14;
-const beamGeo = new THREE.ConeGeometry(1.4, BEAM_LEN, 20, 1, true);
-beamGeo.translate(0, -BEAM_LEN / 2, 0); // apex at the fixture, opening downward
 const lamps = [];
-function addLamp(x, y, z, i) {
+function addLamp(x, y, z, len, radius) {
   const pivot = new THREE.Group();
-  pivot.position.set(x, y - 0.35, z);
-  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 0.4, 12), new THREE.MeshStandardMaterial({ color: 0x0c0c10 }));
-  body.position.y = -0.05;
+  pivot.position.set(x, y - 0.5, z);
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.4, 0.7, 12), new THREE.MeshStandardMaterial({ color: 0x0c0c10 }));
   pivot.add(body);
   const beamMat = new THREE.MeshBasicMaterial({
-    color: 0xffffff, transparent: true, opacity: 0.1, blending: THREE.AdditiveBlending, depthWrite: false, fog: false,
+    color: 0xffffff, transparent: true, opacity: 0.08, blending: THREE.AdditiveBlending, depthWrite: false, fog: false,
   });
-  pivot.add(new THREE.Mesh(beamGeo, beamMat));
+  pivot.add(new THREE.Mesh(beamGeo(len, radius), beamMat));
   scene.add(pivot);
+  const i = lamps.length;
   lamps.push({ pivot, beamMat, phase: i * 0.9, hue: (i * 0.13) % 1 });
 }
-let lampIndex = 0;
-for (let x = -9; x <= 9; x += 2.25) addLamp(x, 9, STAGE.zc, lampIndex++);
-for (let x = -12; x <= 12; x += 3) addLamp(x, 10, -5, lampIndex++);
-for (let x = -9; x <= 9; x += 4.5) addLamp(x, 9, 6, lampIndex++);
+for (let x = -24; x <= 24; x += 3) addLamp(x, 30.4, STAGE.front - 1, 45, 4);
+for (const sx of [-1, 1]) {
+  const tx = sx * 22, tz = -5;
+  box(1.6, 16, 1.6, 0x3a3e48, tx, 8, tz, { metalness: 0.5 });               // delay tower
+  box(2.2, 4, 2.2, 0x0c0c10, tx, 14, tz + 0.4);                              // delay speakers
+  for (const dx of [-1.5, 0, 1.5]) addLamp(tx + dx, 16.5, tz, 30, 2.6);
+}
 
-// Sound desk in the middle of the floor
-box(5, 1, 1.8, 0x15141a, 0, 0.5, 11.75, { shadow: true });
-box(4.4, 0.05, 1.2, 0x2b2b44, 0, 1.02, 11.6, { emissive: 0.6, roughness: 0.4 });
-for (let i = 0; i < 12; i++) glow(0.1, 0.02, 0.1, i % 3 ? 0x4dff88 : 0xff4d4d, -2 + i * 0.36, 1.06, 11.6);
+// ----- Front-of-house mix position -----
+box(10, 1, 6, 0x15141a, 0, 0.5, 12, { shadow: true });
+box(9, 0.05, 3, 0x2b2b44, 0, 1.02, 12, { emissive: 0.6, roughness: 0.4 });
+for (let i = 0; i < 24; i++) glow(0.12, 0.03, 0.12, i % 3 ? 0x4dff88 : 0xff4d4d, -4.2 + i * 0.36, 1.06, 12);
+for (const [x, z] of [[-5, 9.2], [5, 9.2], [-5, 14.8], [5, 14.8]]) box(0.15, 4, 0.15, 0x3a3e48, x, 2, z);
+box(11, 0.3, 7, 0x101014, 0, 4.1, 12);
 
-// ----- Crowd (instanced: body + head + hair, plus raised arms) -----
+// ----- Crowd: instanced people, animated on the GPU so tens of thousands stay cheap -----
+// Each instance gets aAnim = (phase, bob speed, wave amount); the vertex shader bobs people and waves raised arms.
+const crowdTime = { value: 0 };
+function animateCrowd(shader) {
+  shader.uniforms.uTime = crowdTime;
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nuniform float uTime;\nattribute vec3 aAnim;')
+    .replace('#include <begin_vertex>', `#include <begin_vertex>
+      transformed.x += sin(uTime * 5.0 + aAnim.x) * transformed.y * aAnim.z;
+      transformed.y += abs(sin(uTime * aAnim.y + aAnim.x)) * 0.06;`);
+}
+const crowdMat = new THREE.MeshStandardMaterial({ roughness: 0.8 });
+crowdMat.onBeforeCompile = animateCrowd;
+
+// Far-away people are flat cutouts: one quad with a head-and-body silhouette, tinted by shirt color
+const cutoutMat = (() => {
+  const c = document.createElement('canvas');
+  c.width = 32; c.height = 112; // 0.5m x 1.75m
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.roundRect(4, 26, 24, 86, [10, 10, 2, 2]); // shoulders, body, legs
+  ctx.fill();
+  ctx.fillStyle = '#d8c8b8';
+  ctx.beginPath();
+  ctx.arc(16, 13, 9, 0, Math.PI * 2); // head
+  ctx.fill();
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.MeshLambertMaterial({ map: tex, alphaTest: 0.5, side: THREE.DoubleSide });
+  mat.onBeforeCompile = animateCrowd;
+  return mat;
+})();
+
 let seed = 1234567;
 const rand = () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 const pick = (arr) => arr[Math.floor(rand() * arr.length)];
-
-const crowd = [];
-function fillCrowd(x0, x1, z0, z1, y, spacing, skip) {
-  for (let x = x0; x <= x1; x += spacing) {
-    for (let z = z0; z <= z1; z += spacing) {
-      const px = x + (rand() - 0.5) * spacing * 0.6, pz = z + (rand() - 0.5) * spacing * 0.6;
-      if (skip(px, pz)) continue;
-      crowd.push({
-        x: px, y, z: pz,
-        s: 0.9 + rand() * 0.18, w: 0.75 + rand() * 0.2,
-        phase: rand() * Math.PI * 2, speed: 3 + rand() * 2,
-        raised: rand() < 0.3,
-        yaw: Math.atan2(px, pz - STAGE.zc), // local -z faces the stage
-      });
-    }
-  }
-}
-const floorSkip = (x, z) =>
-  (Math.abs(x) < 3.2 && z > 10 && z < 13.6) || // sound desk
-  columns.some((c) => Math.hypot(c.x - x, c.z - z) < 0.5);
-const balconySkip = (x, z) => columns.some((c) => Math.hypot(c.x - x, c.z - z) < 0.3);
-fillCrowd(-16, 16, STAGE.zc + STAGE.d / 2 + 1.2, 21, 0, 0.85, floorSkip);
-fillCrowd(-16.2, -12.8, -7.5, 16, DECK_Y + 0.15, 0.9, balconySkip);
-fillCrowd(12.8, 16.2, -7.5, 16, DECK_Y + 0.15, 0.9, balconySkip);
-fillCrowd(-16, 16, 17.4, 21.4, DECK_Y + 0.15, 0.9, balconySkip);
-
 const shirtColors = [0xf2efe6, 0x222222, 0x8a2be2, 0x2e86de, 0xe74c3c, 0x27ae60, 0xf1c40f, 0xd35400, 0x7f8c8d, 0xe84393].map((c) => new THREE.Color(c));
 const skinColors = [0xf1c27d, 0xe0ac69, 0xc68642, 0x8d5524, 0xffdbac, 0x5c3a21].map((c) => new THREE.Color(c));
-const hairColors = [0x2b1d12, 0x090806, 0x6a4a2a, 0xd9b36b, 0xa0522d, 0x8c8c8c].map((c) => new THREE.Color(c));
+const facing = (x, z) => Math.atan2(x, z - STAGE.zc); // local -z toward the middle of the stage
 
-const N = crowd.length;
-const white = new THREE.MeshStandardMaterial({ roughness: 0.8 });
-const bodies = new THREE.InstancedMesh(new THREE.CapsuleGeometry(0.2, 1.0, 3, 8), white, N);
-const heads = new THREE.InstancedMesh(new THREE.SphereGeometry(0.115, 8, 6), white, N);
-const hairs = new THREE.InstancedMesh(new THREE.SphereGeometry(0.125, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.55), white, N);
-const arms = new THREE.InstancedMesh(new THREE.CapsuleGeometry(0.04, 0.45, 2, 6), white, crowd.filter((p) => p.raised).length * 2);
-let armIdx = 0;
-crowd.forEach((p, i) => {
-  bodies.setColorAt(i, pick(shirtColors));
-  const skin = pick(skinColors);
-  heads.setColorAt(i, skin);
-  hairs.setColorAt(i, pick(hairColors));
-  if (p.raised) { arms.setColorAt(armIdx++, skin); arms.setColorAt(armIdx++, skin); }
-});
-for (const m of [bodies, heads, hairs, arms]) {
-  m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  m.frustumCulled = false;
-  scene.add(m);
+function person(x, y, z, raisedChance) {
+  return {
+    x, y, z, yaw: facing(x, z),
+    s: 0.9 + rand() * 0.18, w: 0.75 + rand() * 0.2,
+    phase: rand() * Math.PI * 2, speed: 3 + rand() * 2, raised: rand() < raisedChance,
+  };
+}
+
+// Field (general admission): denser near the stage, thinning toward the back
+const fieldCrowd = [];
+for (let x = -44; x <= 44; x += 0.9) {
+  for (let z = STAGE.front + 2; z <= BOWL.b - 6; z += 0.9) {
+    const px = x + (rand() - 0.5) * 0.55, pz = z + (rand() - 0.5) * 0.55;
+    if ((px / (BOWL.a - 3)) ** 2 + (pz / (BOWL.b - 3)) ** 2 > 1) continue;  // inside the field wall
+    if (Math.abs(px) < 6 && pz > 8 && pz < 16) continue;                   // front-of-house
+    if (Math.abs(Math.abs(px) - 22) < 1.6 && Math.abs(pz + 5) < 1.6) continue; // delay towers
+    if (rand() > THREE.MathUtils.clamp(1 - (pz + 20) / 120, 0.4, 1)) continue;
+    fieldCrowd.push(person(px, 0, pz, 0.3));
+  }
+}
+
+// Stands: people along every row, except behind the stage
+const standCrowd = [];
+for (const tier of [TIERS.lower, TIERS.upper]) {
+  for (let i = 0; i < tier.rows; i++) {
+    const off = tier.off + (i + 0.5) * tier.depth, y = tier.y + i * tier.rise;
+    const a = BOWL.a + off, b = BOWL.b + off;
+    const perimeter = Math.PI * (3 * (a + b) - Math.sqrt((3 * a + b) * (a + 3 * b)));
+    const n = Math.floor(perimeter / 0.75);
+    for (let k = 0; k < n; k++) {
+      const [px, pz] = ellipse(((k + rand() * 0.4) / n) * Math.PI * 2, off);
+      if (pz < STAGE.zc + 4) continue; // seats behind the stage aren't sold
+      if (rand() > 0.62) continue;
+      standCrowd.push(person(px, y, pz, 0.15));
+    }
+  }
 }
 
 const _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0);
-const _base = new THREE.Matrix4(), _m = new THREE.Matrix4(), _t1 = new THREE.Matrix4(), _t2 = new THREE.Matrix4();
-function updateCrowd(t) {
+const _m = new THREE.Matrix4(), _t1 = new THREE.Matrix4(), _t2 = new THREE.Matrix4();
+function buildCrowd(people, bodyGeo, headGeo) {
+  const n = people.length, raised = people.filter((p) => p.raised);
+  const anim = new Float32Array(n * 3), armAnim = new Float32Array(raised.length * 2 * 3);
+  const bodies = new THREE.InstancedMesh(bodyGeo, crowdMat, n);
+  const heads = new THREE.InstancedMesh(headGeo, crowdMat, n);
+  const armGeo = new THREE.BoxGeometry(0.07, 0.55, 0.07).translate(0, 0.275, 0); // pivots at the shoulder
+  const arms = new THREE.InstancedMesh(armGeo, crowdMat, raised.length * 2);
   let a = 0;
-  for (let i = 0; i < N; i++) {
-    const p = crowd[i];
-    const bob = Math.abs(Math.sin(t * p.speed + p.phase)) * 0.06;
-    _q.setFromAxisAngle(_up, p.yaw);
-    _p.set(p.x, p.y + bob, p.z);
-    _base.compose(_p, _q, _s.set(p.w, p.s, p.w));
-    bodies.setMatrixAt(i, _m.copy(_base).multiply(_t1.makeTranslation(0, 0.72, 0)));
-    heads.setMatrixAt(i, _m.copy(_base).multiply(_t1.makeTranslation(0, 1.55, 0)));
-    hairs.setMatrixAt(i, _m.copy(_base).multiply(_t1.makeTranslation(0, 1.57, 0.01)));
+  people.forEach((p, i) => {
+    _m.compose(_p.set(p.x, p.y, p.z), _q.setFromAxisAngle(_up, p.yaw), _s.set(p.w, p.s, p.w));
+    bodies.setMatrixAt(i, _m);
+    heads.setMatrixAt(i, _m);
+    bodies.setColorAt(i, pick(shirtColors));
+    const skin = pick(skinColors);
+    heads.setColorAt(i, skin);
+    anim.set([p.phase, p.speed, 0], i * 3);
     if (p.raised) {
       for (const side of [-1, 1]) {
-        const angle = -side * (0.35 + 0.25 * Math.sin(t * 5 + p.phase + side));
-        _m.copy(_base).multiply(_t1.makeTranslation(side * 0.22, 1.3, 0))
-          .multiply(_t2.makeRotationZ(angle)).multiply(_t1.makeTranslation(0, 0.3, 0));
-        arms.setMatrixAt(a++, _m);
+        _t2.copy(_m).multiply(_t1.makeTranslation(side * 0.22, 1.3, 0)).multiply(_t1.makeRotationZ(-side * 0.35));
+        arms.setMatrixAt(a, _t2);
+        arms.setColorAt(a, skin);
+        armAnim.set([p.phase + side, p.speed, 0.4], a * 3);
+        a++;
       }
     }
+  });
+  bodyGeo.setAttribute('aAnim', new THREE.InstancedBufferAttribute(anim, 3));
+  headGeo.setAttribute('aAnim', new THREE.InstancedBufferAttribute(anim, 3));
+  armGeo.setAttribute('aAnim', new THREE.InstancedBufferAttribute(armAnim, 3));
+  for (const m of [bodies, heads, arms]) {
+    m.frustumCulled = false;
+    scene.add(m);
   }
-  for (const m of [bodies, heads, hairs, arms]) m.instanceMatrix.needsUpdate = true;
+}
+// 2 triangles per person instead of ~30; they bob like everyone else but don't wave arms
+function buildCutoutCrowd(people) {
+  const geo = new THREE.PlaneGeometry(0.5, 1.75).translate(0, 0.875, 0).rotateY(Math.PI); // faces local -z, toward the stage
+  const mesh = new THREE.InstancedMesh(geo, cutoutMat, people.length);
+  const anim = new Float32Array(people.length * 3);
+  people.forEach((p, i) => {
+    mesh.setMatrixAt(i, _m.compose(_p.set(p.x, p.y, p.z), _q.setFromAxisAngle(_up, p.yaw), _s.set(p.w, p.s, 1)));
+    mesh.setColorAt(i, pick(shirtColors));
+    anim.set([p.phase, p.speed, 0], i * 3);
+  });
+  geo.setAttribute('aAnim', new THREE.InstancedBufferAttribute(anim, 3));
+  mesh.frustumCulled = false;
+  scene.add(mesh);
 }
 
-// Per-frame venue animation (screens, edge strip, beams, crowd)
+// Front rows get full people with faces (~500 triangles each): eyes, brows, nose, mouth, ears, hair, arms and hands.
+// One merged geometry per pose; a per-vertex "part" picks the instance's shirt / skin / hair / pants color in the shader.
+const PART = { FIXED: 0, SHIRT: 1, SKIN: 2, HAIR: 3, PANTS: 4 };
+const hairColors = [0x2b1d12, 0x090806, 0x6a4a2a, 0xd9b36b, 0xa0522d, 0x8c8c8c, 0xb5482f].map((c) => new THREE.Color(c));
+const pantsColors = [0x22252e, 0x1b2a44, 0x2e2e2e, 0x5a4a3a, 0x3b4b5e].map((c) => new THREE.Color(c));
+
+function personGeometry(armsUp) {
+  const parts = [];
+  const _mat = new THREE.Matrix4(), _e = new THREE.Euler(), _qq = new THREE.Quaternion();
+  function add(geo, part, { pos = [0, 0, 0], rot = [0, 0, 0], scale = [1, 1, 1], color = 0xffffff, wave = 0 } = {}) {
+    geo.applyMatrix4(_mat.compose(new THREE.Vector3(...pos), _qq.setFromEuler(_e.set(...rot)), new THREE.Vector3(...scale)));
+    geo = geo.index ? geo.toNonIndexed() : geo;
+    geo.deleteAttribute('uv');
+    const n = geo.attributes.position.count, c = new THREE.Color(color);
+    const colors = new Float32Array(n * 3), partAttr = new Float32Array(n).fill(part), waveAttr = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      colors.set([c.r, c.g, c.b], i * 3);
+      if (wave) waveAttr[i] = Math.max(0, geo.attributes.position.getY(i) - 1.45) * wave; // sways more toward the hand
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.setAttribute('aPart', new THREE.BufferAttribute(partAttr, 1));
+    geo.setAttribute('aWave', new THREE.BufferAttribute(waveAttr, 1));
+    parts.push(geo);
+  }
+  const FACE = Math.PI; // flat face features are turned to face local -z, toward the stage
+
+  // Body
+  for (const sx of [-1, 1]) add(new THREE.CylinderGeometry(0.075, 0.07, 0.85, 6, 1, true), PART.PANTS, { pos: [sx * 0.1, 0.425, 0] });
+  add(new THREE.CapsuleGeometry(0.18, 0.35, 1, 8), PART.SHIRT, { pos: [0, 1.17, 0], scale: [1, 1, 0.7] });
+  add(new THREE.CylinderGeometry(0.05, 0.055, 0.12, 6, 1, true), PART.SKIN, { pos: [0, 1.55, 0] });
+  // Head and hair (the cap is tilted back to leave a hairline above the brows)
+  add(new THREE.SphereGeometry(0.11, 10, 8), PART.SKIN, { pos: [0, 1.68, 0], scale: [0.9, 1.1, 1] });
+  add(new THREE.SphereGeometry(0.117, 10, 3, 0, Math.PI * 2, 0, Math.PI * 0.55), PART.HAIR, { pos: [0, 1.7, 0.012], rot: [0.5, 0, 0], scale: [0.92, 1.1, 1] });
+  // Face
+  for (const sx of [-1, 1]) {
+    add(new THREE.CircleGeometry(0.017, 8), PART.FIXED, { pos: [sx * 0.035, 1.7, -0.104], rot: [0, FACE, 0], color: 0xf4f4f0 }); // eye white
+    add(new THREE.CircleGeometry(0.008, 6), PART.FIXED, { pos: [sx * 0.035, 1.7, -0.106], rot: [0, FACE, 0], color: 0x1a1410 }); // pupil
+    add(new THREE.PlaneGeometry(0.035, 0.008), PART.HAIR, { pos: [sx * 0.035, 1.73, -0.097], rot: [0, FACE, 0] });                // brow
+    add(new THREE.SphereGeometry(0.025, 5, 3), PART.SKIN, { pos: [sx * 0.1, 1.68, 0], scale: [0.45, 1, 0.8] });                     // ear
+  }
+  add(new THREE.ConeGeometry(0.014, 0.035, 4), PART.SKIN, { pos: [0, 1.672, -0.112], rot: [-Math.PI / 2, 0, 0] }); // nose, pointing -z
+  add(new THREE.PlaneGeometry(0.045, 0.01), PART.FIXED, { pos: [0, 1.632, -0.103], rot: [0, FACE, 0], color: 0x6b2020 }); // mouth
+  // Arms: down at the sides, or raised in a V and waving
+  for (const sx of [-1, 1]) {
+    if (armsUp) {
+      const tilt = 0.35, dx = sx * Math.sin(tilt), dy = Math.cos(tilt), sh = [sx * 0.22, 1.45];
+      add(new THREE.CapsuleGeometry(0.045, 0.5, 1, 5), PART.SHIRT, { pos: [sh[0] + dx * 0.3, sh[1] + dy * 0.3, 0], rot: [0, 0, -sx * tilt], wave: 0.4 });
+      add(new THREE.OctahedronGeometry(0.045), PART.SKIN, { pos: [sh[0] + dx * 0.62, sh[1] + dy * 0.62, 0], wave: 0.4 });
+    } else {
+      add(new THREE.CapsuleGeometry(0.045, 0.5, 1, 5), PART.SHIRT, { pos: [sx * 0.23, 1.17, 0], rot: [0, 0, sx * 0.08] });
+      add(new THREE.OctahedronGeometry(0.045), PART.SKIN, { pos: [sx * 0.25, 0.86, -0.01] });
+    }
+  }
+  return mergeGeometries(parts);
+}
+
+const detailedMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75 });
+detailedMat.onBeforeCompile = (shader) => {
+  shader.uniforms.uTime = crowdTime;
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', `#include <common>
+      uniform float uTime;
+      attribute vec3 aAnim;
+      attribute float aPart;
+      attribute float aWave;
+      attribute vec3 aShirt;
+      attribute vec3 aSkin;
+      attribute vec3 aHair;
+      attribute vec3 aPants;`)
+    .replace('#include <begin_vertex>', `#include <begin_vertex>
+      transformed.x += sin(uTime * 5.0 + aAnim.x) * aWave;
+      transformed.y += abs(sin(uTime * aAnim.y + aAnim.x)) * 0.06;`)
+    .replace('#include <color_vertex>', `#include <color_vertex>
+      if (aPart > 0.5) vColor = aPart < 1.5 ? aShirt : aPart < 2.5 ? aSkin : aPart < 3.5 ? aHair : aPants;`);
+};
+
+function buildDetailedCrowd(people) {
+  for (const armsUp of [false, true]) {
+    const group = people.filter((p) => p.raised === armsUp);
+    const geo = personGeometry(armsUp);
+    const mesh = new THREE.InstancedMesh(geo, detailedMat, group.length);
+    const attrs = { aAnim: [], aShirt: [], aSkin: [], aHair: [], aPants: [] };
+    group.forEach((p, i) => {
+      mesh.setMatrixAt(i, _m.compose(_p.set(p.x, p.y, p.z), _q.setFromAxisAngle(_up, p.yaw), _s.set(0.9 + (p.w - 0.75), p.s, 0.9 + (p.w - 0.75))));
+      attrs.aAnim.push(p.phase, p.speed, 0);
+      for (const [name, palette] of [['aShirt', shirtColors], ['aSkin', skinColors], ['aHair', hairColors], ['aPants', pantsColors]]) {
+        const c = pick(palette);
+        attrs[name].push(c.r, c.g, c.b);
+      }
+    });
+    for (const [name, values] of Object.entries(attrs)) geo.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(values), 3));
+    mesh.frustumCulled = false;
+    scene.add(mesh);
+  }
+}
+
+// Level of detail, by distance from the stage:
+//   within ~10m of the stage front: full people with faces
+//   within 30m: low-poly 3D bodies with waving arms
+//   everyone farther away, including all the stands: flat cutouts
+const frontRows = (p) => Math.hypot(Math.max(Math.abs(p.x) - STAGE.w / 2, 0), p.z - STAGE.front) < 10;
+const nearStage = (p) => !frontRows(p) && Math.hypot(p.x, p.z - STAGE.front) < 30;
+buildDetailedCrowd(fieldCrowd.filter(frontRows));
+buildCrowd(fieldCrowd.filter(nearStage), new THREE.CylinderGeometry(0.17, 0.2, 1.4, 6).translate(0, 0.72, 0), new THREE.OctahedronGeometry(0.12).translate(0, 1.55, 0));
+buildCutoutCrowd([...fieldCrowd.filter((p) => !frontRows(p) && !nearStage(p)), ...standCrowd]);
+
+// Phone flashlights: a sprinkle of tiny lights across the crowd
+const phoneLights = (() => {
+  const lit = [...fieldCrowd, ...standCrowd].filter(() => rand() < 0.12);
+  const pos = new Float32Array(lit.length * 3);
+  lit.forEach((p, i) => pos.set([p.x + (rand() - 0.5) * 0.4, p.y + 1.9 * p.s, p.z], i * 3));
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const dot = document.createElement('canvas'); // soft round dot instead of square points
+  dot.width = dot.height = 32;
+  const dctx = dot.getContext('2d');
+  const grad = dctx.createRadialGradient(16, 16, 0, 16, 16, 16);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.4, 'rgba(255,255,255,0.6)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  dctx.fillStyle = grad;
+  dctx.fillRect(0, 0, 32, 32);
+  const pts = new THREE.Points(g, new THREE.PointsMaterial({
+    color: 0xfff6d8, size: 0.25, map: new THREE.CanvasTexture(dot), transparent: true, opacity: 0.9,
+    blending: THREE.AdditiveBlending, depthWrite: false, fog: false,
+  }));
+  scene.add(pts);
+  return pts;
+})();
+
+// Per-frame venue animation (screens, LEDs, beams, crowd)
 function updateVenue(t) {
   drawPlasma(mainScreen, t);
   drawBars(leftScreen, t, 280);
   drawBars(rightScreen, t, 160);
-  stageEdge.material.color.setHSL((t * 0.1) % 1, 1, 0.55);
-  fillPink.intensity = 250 + Math.sin(t * 4) * 60;
-  fillBlue.intensity = 250 + Math.cos(t * 4) * 60;
+  ledMat.color.setHSL((t * 0.1) % 1, 1, 0.55);
+  ribbon.material.color.setHSL((t * 0.05 + 0.5) % 1, 1, 0.5);
+  fillPink.intensity = 1.2 + Math.sin(t * 4) * 0.3;
+  fillBlue.intensity = 1.2 + Math.cos(t * 4) * 0.3;
+  phoneLights.material.opacity = 0.75 + Math.sin(t * 2) * 0.15;
   for (const l of lamps) {
     l.pivot.rotation.x = Math.sin(t * 0.8 + l.phase) * 0.55;
     l.pivot.rotation.z = Math.cos(t * 0.6 + l.phase) * 0.55;
     l.beamMat.color.setHSL((l.hue + t * 0.05) % 1, 1, 0.5);
   }
-  updateCrowd(t);
+  crowdTime.value = t;
 }
 
 // ---------- Interactive objects ----------
@@ -552,12 +809,12 @@ function createHuman({ skin = 0xe0ac86, tee = 0xf2efe6, jacket = 0x16120f, pants
 
 // The pair performs center stage, facing the crowd
 const human = createHuman();
-human.position.set(-0.9, STAGE.h, STAGE.zc);
+human.position.set(-0.9, STAGE.h, SPOT_Z);
 human.lookAt(human.position.x, STAGE.h, 3);
 scene.add(human);
 
 const woman = createHuman({ hair: 0xc4161c, longHair: true, height: 1.63, width: 0.92 });
-woman.position.set(0.9, STAGE.h, STAGE.zc);
+woman.position.set(0.9, STAGE.h, SPOT_Z);
 woman.lookAt(woman.position.x, STAGE.h, 3);
 scene.add(woman);
 
@@ -664,7 +921,7 @@ function stopPhone() {
   setStereo(false);
   phone.active = false;
   controls.enabled = true;
-  camera.position.set(0, 3.2, 4);
+  camera.position.set(0, 28, 55);
   controls.update(); // re-aim the orbit camera at its target
   refreshPhoneUI();
 }
@@ -690,16 +947,8 @@ const EYE_HEIGHT = 1.68;
 const PLAYER_RADIUS = 0.3;
 const play = { active: false, heading: 0, pitch: 0, moveX: 0, moveY: 0, walkPhase: 0, swingAmp: 0, keys: new Set() };
 
-// Things on stage the player can't walk through: [xMin, xMax, zMin, zMax]
-const obstacles = [
-  [-1.6, 1.6, kitZ - 1.2, kitZ + 1.2], // drum riser
-  ...[-1, 1].map((sx) => [sx * 6.5 - 0.6, sx * 6.5 + 0.6, STAGE.zc - 2.5 - 0.3, STAGE.zc - 2.5 + 0.3]), // amps
-  ...[-1, 1].map((sx) => [sx * 2.4 - 0.35, sx * 2.4 + 0.35, STAGE.zc + 3 - 0.22, STAGE.zc + 3 + 0.22]), // monitor wedges
-];
-const BOUNDS = { x: STAGE.w / 2 - 0.4, zMin: STAGE.zc - STAGE.d / 2 + 0.5, zMax: STAGE.zc + STAGE.d / 2 - 0.5 };
-
 function blocked(x, z) {
-  if (Math.abs(x) > BOUNDS.x || z < BOUNDS.zMin || z > BOUNDS.zMax) return true;
+  if (!onStage(x, z, PLAYER_RADIUS)) return true;
   if (obstacles.some(([x0, x1, z0, z1]) => x > x0 - PLAYER_RADIUS && x < x1 + PLAYER_RADIUS && z > z0 - PLAYER_RADIUS && z < z1 + PLAYER_RADIUS)) return true;
   return Math.hypot(x - woman.position.x, z - woman.position.z) < 0.4 + PLAYER_RADIUS;
 }
@@ -942,13 +1191,13 @@ function stopPlay() {
   if (renderer.xr.isPresenting) {
     placeSpectator();
   } else {
-    camera.position.set(0, 3.2, 4);
+    camera.position.set(0, 28, 55);
     controls.update(); // back to the orbit overview
   }
   refreshPhoneUI();
 }
 
-window.__game = { play, human, rig, camera }; // debug/test hook
+window.__game = { play, human, rig, camera, renderer }; // debug/test hook
 
 const phoneUI = document.createElement('div');
 Object.assign(phoneUI.style, { position: 'fixed', top: '12px', left: '12px', display: 'flex', gap: '8px', zIndex: '999' });

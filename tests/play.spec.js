@@ -20,12 +20,12 @@ test('PC: WASD moves the blue-haired character, who stays on stage', async ({ pa
   await expect.poll(async () => (await position(page)).z, { timeout: 30000 }).toBeGreaterThan(start.z + 0.5);
   await page.keyboard.up('KeyW');
 
-  // Walk well past the stage edge: the player must be stopped by the bounds
+  // Keep walking: the player must stop at the front edge of the stage (z = -51, minus his radius)
   await page.keyboard.down('KeyW');
-  await expect.poll(async () => (await position(page)).z, { timeout: 45000 }).toBeGreaterThan(-9.8);
+  await expect.poll(async () => (await position(page)).z, { timeout: 45000 }).toBeGreaterThan(-51.7);
   await page.waitForTimeout(1500);
   await page.keyboard.up('KeyW');
-  expect((await position(page)).z).toBeLessThanOrEqual(-9.5);
+  expect((await position(page)).z).toBeLessThanOrEqual(-51.3);
 
   await page.getByRole('button', { name: 'Exit' }).click();
   await expect(page.getByRole('button', { name: 'Play as blue hair' })).toBeVisible();

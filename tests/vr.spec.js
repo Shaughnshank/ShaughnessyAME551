@@ -35,6 +35,7 @@ const headInBody = (page) => expect.poll(async () => {
 }, { timeout: 20000 }).toBeLessThan(0.2);
 
 test('Quest 3: VR starts as him; A/X toggles spectating; left stick walks, right stick snap-turns', async ({ page }) => {
+  test.setTimeout(180000); // stereo rendering of the stadium is slow on software WebGL
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
@@ -50,7 +51,7 @@ test('Quest 3: VR starts as him; A/X toggles spectating; left stick walks, right
   // A: spectate from center stage, near the front
   await pressA(page);
   await expect.poll(async () => (await state(page)).playing).toBe(false);
-  await expect.poll(async () => (await state(page)).rig.z).toBeCloseTo(-10.8, 1);
+  await expect.poll(async () => (await state(page)).rig.z).toBeCloseTo(-52.8, 1);
 
   // A again: back into his body
   await pressA(page);
@@ -58,12 +59,13 @@ test('Quest 3: VR starts as him; A/X toggles spectating; left stick walks, right
   await headInBody(page);
   const start = await state(page);
 
-  // Left stick forward: he walks toward the crowd and stops at the stage edge
+  // Left stick forward: he walks toward the crowd...
   await page.evaluate(() => __xrDevice.controllers.left.updateAxes('thumbstick', 0, -1));
   await expect.poll(async () => (await state(page)).body.z, { timeout: 30000 }).toBeGreaterThan(start.body.z + 0.5);
-  await expect.poll(async () => (await state(page)).body.z, { timeout: 45000 }).toBeGreaterThan(-9.8);
+  // ...and stops at the front edge of the stage (z = -51, minus his radius)
+  await expect.poll(async () => (await state(page)).body.z, { timeout: 45000 }).toBeGreaterThan(-51.7);
   await page.waitForTimeout(1500);
-  expect((await state(page)).body.z).toBeLessThanOrEqual(-9.45);
+  expect((await state(page)).body.z).toBeLessThanOrEqual(-51.3);
   await page.evaluate(() => __xrDevice.controllers.left.updateAxes('thumbstick', 0, 0));
 
   // Right stick flick: one 30 degree turn to the right, without moving the head
@@ -79,6 +81,6 @@ test('Quest 3: VR starts as him; A/X toggles spectating; left stick walks, right
   // A again: back to spectating from the start spot
   await pressA(page);
   await expect.poll(async () => (await state(page)).playing).toBe(false);
-  expect((await state(page)).rig.z).toBeCloseTo(-10.8, 1);
+  expect((await state(page)).rig.z).toBeCloseTo(-52.8, 1);
   expect(errors).toEqual([]);
 });
