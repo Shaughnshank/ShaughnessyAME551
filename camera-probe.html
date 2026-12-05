@@ -103,28 +103,59 @@ document.getElementById('ar').addEventListener('click', async () => {
   log(`AR session: started. Features: ${(session.enabledFeatures || []).join(', ') || '(not reported)'}`);
   log(`Depth sensing: ${session.depthUsage ? `${session.depthUsage} / ${session.depthDataFormat}` : 'not available'}`);
 
-  // In AR: show the camera feed on a panel 1m ahead, so you can see whether it's live and how it lines up with passthrough
+  // In AR: show the camera feed on a panel 1m ahead, so you can see whether it's live and how it lines up with passthrough.
+  // Counting is done from the AR session's own frame loop: the page's normal timers (and VideoTexture's
+  // requestVideoFrameCallback) are throttled while the headset view is up, which made the first probe read ~1 fps.
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
   renderer.xr.enabled = true;
   document.body.appendChild(renderer.domElement);
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera();
-  if (stream) {
-    const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.64, 0.48), new THREE.MeshBasicMaterial({ map: new THREE.VideoTexture(video) }));
+  const feed = stream ? new THREE.Texture(video) : null;
+  if (feed) {
+    feed.colorSpace = THREE.SRGBColorSpace;
+    const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.64, 0.48), new THREE.MeshBasicMaterial({ map: feed }));
     panel.position.set(0, 1.4, -1);
     scene.add(panel);
   }
+  const sample = document.createElement('canvas');
+  sample.width = 16; sample.height = 12;
+  const sctx = sample.getContext('2d', { willReadFrequently: true });
+  const stats = { xrFrames: 0, newImages: 0, lastHash: null, counting: false };
   await renderer.xr.setSession(session);
-  renderer.setAnimationLoop(() => renderer.render(scene, camera));
+  renderer.setAnimationLoop(() => {
+    stats.xrFrames++;
+    if (feed) {
+      feed.needsUpdate = true; // upload the current camera image every frame
+      if (stats.counting) {
+        // a new camera image always changes the pixels a little (sensor noise), so count changes
+        sctx.drawImage(video, 0, 0, 16, 12);
+        const px = sctx.getImageData(0, 0, 16, 12).data;
+        let hash = 0;
+        for (let i = 0; i < px.length; i++) hash = (hash * 31 + px[i]) | 0;
+        if (hash !== stats.lastHash) stats.newImages++;
+        stats.lastHash = hash;
+      }
+    }
+    renderer.render(scene, camera);
+  });
 
   if (stream) {
     await new Promise((r) => setTimeout(r, 1500));
-    log(`Camera fps (inside AR): ${await measureFps(3)}`);
+    const quality = () => (video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality().totalVideoFrames : NaN);
+    const q0 = quality(), t0 = performance.now();
+    Object.assign(stats, { xrFrames: 0, newImages: 0, counting: true });
+    await new Promise((r) => setTimeout(r, 4000));
+    const secs = (performance.now() - t0) / 1000;
+    stats.counting = false;
+    log(`Headset frame rate (inside AR): ${(stats.xrFrames / secs).toFixed(1)} fps`);
+    log(`Camera images seen by the AR loop: ${(stats.newImages / secs).toFixed(1)} per second`);
+    log(`Camera frames decoded (video stats): ${isNaN(q0) ? 'unknown' : ((quality() - q0) / secs).toFixed(1)} per second`);
     log(`Pixels (inside AR): ${readPixels()}`);
   } else {
     log('Camera not allowed before AR (step 1), so camera-in-AR was not tested');
   }
-  log('Exit AR with the Meta button when you have looked at the camera panel.');
+  log('Wave a hand in front of you: does the camera panel follow smoothly? Then exit AR with the Meta button.');
   session.addEventListener('end', () => {
     renderer.setAnimationLoop(null);
     renderer.domElement.remove();
