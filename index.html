@@ -1412,7 +1412,7 @@ const guitarView = {
   box: { forward: [0.05, 0.4], down: [0.05, 0.75], side: 0.75 },
   // grow the cutout this far (meters, at guitar distance) around everything in the box: Quest's depth is coarse and
   // blurs at edges, which would otherwise clip the neck, headstock and the rim of the body
-  expand: 0.02,
+  expand: 0.015,
 };
 try {
   const saved = JSON.parse(localStorage.getItem('guitarFit'));
@@ -1442,7 +1442,7 @@ const cutoutUniforms = {
   box: { value: new THREE.Vector4() },
   halfWidth: { value: 0.75 },
   showArea: { value: 0 },
-  expand: { value: 0.02 },
+  expand: { value: 0.015 },
 };
 const cutoutMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
   uniforms: cutoutUniforms, // (three compiles this as GLSL ES 3.0 on WebGL2, so texture() and sampler2DArray work)
