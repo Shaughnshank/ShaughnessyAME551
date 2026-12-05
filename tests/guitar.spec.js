@@ -67,3 +67,24 @@ test('cutout appears where real surfaces sit in the guitar box, and nowhere else
   expect(far[0] + far[1] + far[2]).toBe(0);
   expect(errors).toEqual([]);
 });
+
+test('reach and height can be tuned, and the setting is remembered', async ({ page }) => {
+  await page.goto('/');
+  await page.waitForTimeout(1500);
+  const before = await pinkBands(page, { distance: 0.5, pitch: 1.0 });
+
+  // Pull the reach in to 20cm: a surface ~27cm out (the middle of this view) is no longer cut out
+  await page.evaluate(() => __game.setGuitarFit(0, -0.4));
+  expect(await page.evaluate(() => __game.guitarView.box.forward[1])).toBeCloseTo(0.2, 2);
+  const shorter = await pinkBands(page, { distance: 0.5, pitch: 1.0 });
+  console.log('middle third cut out, reach 0.60 -> 0.20:', before[1].toFixed(2), '->', shorter[1].toFixed(2));
+  expect(shorter[1]).toBeLessThan(before[1] - 0.5);
+
+  // Lower the box 10cm
+  await page.evaluate(() => __game.setGuitarFit(0.1, 0));
+  expect(await page.evaluate(() => __game.guitarView.box.down)).toEqual([0.4, 1.1]);
+
+  // Remembered after a reload
+  await page.reload();
+  expect(await page.evaluate(() => ({ reach: __game.guitarView.box.forward[1], down: __game.guitarView.box.down }))).toEqual({ reach: 0.2, down: [0.4, 1.1] });
+});

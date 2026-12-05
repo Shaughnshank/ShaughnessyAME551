@@ -116,9 +116,10 @@ test('Quest 3: B opens the music panel in front of you; pointing at a song and p
     const { rig, camera, vrPanel } = __game;
     const THREE_V = camera.position.constructor, THREE_Q = camera.quaternion.constructor;
     vrPanel.draw();
-    const row = vrPanel.buttons.find((b) => b.y === 336);                 // first song in the list
-    const u = (row.x + row.w / 2) / 1024, v = 1 - (row.y + row.h / 2) / 800;
-    const target = vrPanel.mesh.localToWorld(new THREE_V((u - 0.5) * 0.8, (v - 0.5) * 0.625, 0));
+    const { W, H, PW, PH } = vrPanel.size;
+    const row = vrPanel.buttons.find((b) => b.y === vrPanel.listY);       // first song in the list
+    const u = (row.x + row.w / 2) / W, v = 1 - (row.y + row.h / 2) / H;
+    const target = vrPanel.mesh.localToWorld(new THREE_V((u - 0.5) * PW, (v - 0.5) * PH, 0));
     rig.updateMatrixWorld();
     const local = rig.worldToLocal(target.clone());
     const from = camera.position.clone();
