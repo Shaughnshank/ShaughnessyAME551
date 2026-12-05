@@ -20,7 +20,6 @@
 <body>
 <script type="module">
 import * as THREE from 'three';
-import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
 import { StereoEffect } from 'three/addons/effects/StereoEffect.js';
@@ -33,8 +32,41 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.xr.enabled = true;
 document.body.appendChild(renderer.domElement);
-const vrButton = VRButton.createButton(renderer);
+// Enter VR. On headsets with passthrough (Quest 3) this starts an immersive-ar session with depth sensing so the guitar
+// view can show your real guitar; the stadium is fully opaque, so everything else looks and plays like VR.
+const XR_FEATURES = { optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking', 'depth-sensing'] };
+const XR_DEPTH = { depthSensing: { usagePreference: ['gpu-optimized'], dataFormatPreference: ['unsigned-short', 'luminance-alpha', 'float32'] } };
+const vrButton = document.createElement('button');
+Object.assign(vrButton.style, {
+  position: 'absolute', bottom: '20px', left: 'calc(50% - 75px)', width: '150px', padding: '12px 6px', border: '1px solid #fff',
+  borderRadius: '4px', background: 'rgba(0,0,0,0.1)', color: '#fff', font: 'normal 13px sans-serif', textAlign: 'center',
+  opacity: '0.5', outline: 'none', zIndex: '999', cursor: 'auto',
+});
+vrButton.textContent = 'VR NOT SUPPORTED';
 document.body.appendChild(vrButton);
+let xrMode = null;
+(async () => {
+  if (!('xr' in navigator)) return;
+  const supported = (mode) => navigator.xr.isSessionSupported(mode).catch(() => false);
+  xrMode = (await supported('immersive-ar')) ? 'immersive-ar' : (await supported('immersive-vr')) ? 'immersive-vr' : null;
+  if (!xrMode) return;
+  vrButton.textContent = 'ENTER VR';
+  Object.assign(vrButton.style, { cursor: 'pointer', opacity: '0.85' });
+})();
+vrButton.addEventListener('click', async () => {
+  if (!xrMode) return;
+  const current = renderer.xr.getSession();
+  if (current) { current.end(); return; }
+  let session;
+  try {
+    session = await navigator.xr.requestSession(xrMode, { ...XR_FEATURES, ...XR_DEPTH });
+  } catch (e) {
+    session = await navigator.xr.requestSession(xrMode, XR_FEATURES); // older browsers reject unknown depth options
+  }
+  session.addEventListener('end', () => { vrButton.textContent = 'ENTER VR'; });
+  await renderer.xr.setSession(session);
+  vrButton.textContent = 'EXIT VR';
+});
 
 const scene = new THREE.Scene();
 
@@ -119,6 +151,11 @@ fillBlue.position.set(30, 25, -20);
 scene.add(fillPink, fillBlue);
 
 // ----- Sky -----
+// A real dome rather than just scene.background: in a passthrough (AR) session three clears the background to
+// transparent, which would show your room through the sky
+const skyDome = new THREE.Mesh(new THREE.SphereGeometry(500, 32, 16), new THREE.MeshBasicMaterial({ color: 0x04050c, side: THREE.BackSide, fog: false, depthWrite: false }));
+skyDome.renderOrder = -1;
+scene.add(skyDome);
 {
   const n = 1500, pos = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {
@@ -1293,6 +1330,9 @@ const vrPanel = (() => {
     button(260, 240, 150, 70, '-10s', () => skip(-10));
     button(437, 240, 150, 70, media.paused ? 'Play' : 'Pause', togglePause, !media.paused);
     button(614, 240, 150, 70, '+10s', () => skip(10));
+    button(40, 240, 200, 70, !guitarView.available ? 'Guitar: n/a' : guitarView.enabled ? 'Guitar: on' : 'Guitar: off',
+      () => { guitarView.enabled = !guitarView.enabled; }, guitarView.enabled && guitarView.available);
+    button(784, 240, 200, 70, guitarView.showArea ? 'Area: shown' : 'Show area', () => { guitarView.showArea = !guitarView.showArea; }, guitarView.showArea);
     // song list
     const songs = music.songs, pages = Math.max(1, Math.ceil(songs.length / ROWS));
     panel.page = Math.min(panel.page, pages - 1);
@@ -1339,6 +1379,126 @@ const vrPanel = (() => {
 })();
 
 loadLibrary();
+
+// ---------- Guitar view: see your real guitar through a depth-based cutout ----------
+// On headsets with passthrough (Quest 3) the session is immersive-ar with depth sensing. After the stadium is drawn,
+// a full-screen pass reads the real-world depth for every pixel and, where the real surface lies inside a box in front
+// of your body (where a guitar sits: below your eyes, within arm's reach), makes the pixel transparent so passthrough
+// shows through. Only real things inside that box show: your guitar and hands, maybe a little of your legs.
+// Quest's gpu-optimized depth is a texture array with one layer per eye, aligned to each eye's view, holding window
+// depth for its own near/far planes (the same assumption three.js's built-in depth sensing makes in later releases).
+const guitarView = {
+  enabled: true,     // the player's choice (VR music panel)
+  available: false,  // this session has depth we can use
+  showArea: false,   // tint the cutout pink instead of see-through, to check where it is
+  // the box, in meters relative to your eyes: forward, below, and to either side (a guitar neck reaches ~0.7m sideways)
+  box: { forward: [0.12, 0.85], down: [0.25, 1.15], side: 0.75 },
+};
+const depthArrayTexture = new THREE.Texture(); // wraps the runtime's WebGL texture; never uploaded by three
+const cutoutUniforms = {
+  depthTex: { value: depthArrayTexture },
+  eyeSize: { value: new THREE.Vector2(1, 1) },
+  depthNear: { value: 0.1 },
+  depthFar: { value: 1000 },
+  projInv: { value: [new THREE.Matrix4(), new THREE.Matrix4()] },
+  camWorld: { value: [new THREE.Matrix4(), new THREE.Matrix4()] },
+  headPos: { value: new THREE.Vector3() },
+  headFwd: { value: new THREE.Vector2(0, 1) },
+  box: { value: new THREE.Vector4() },
+  halfWidth: { value: 0.75 },
+  showArea: { value: 0 },
+};
+const cutoutMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+  uniforms: cutoutUniforms, // (three compiles this as GLSL ES 3.0 on WebGL2, so texture() and sampler2DArray work)
+  depthTest: false,
+  depthWrite: false,
+  blending: THREE.NoBlending, // write (0,0,0,0) straight into the framebuffer: transparent = passthrough
+  vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }', // covers each eye's viewport
+  fragmentShader: `
+    precision highp sampler2DArray;
+    uniform sampler2DArray depthTex;
+    uniform vec2 eyeSize;
+    uniform float depthNear, depthFar;
+    uniform mat4 projInv[2], camWorld[2];
+    uniform vec3 headPos;
+    uniform vec2 headFwd;
+    uniform vec4 box;        // forward min/max, down min/max
+    uniform float halfWidth;
+    uniform float showArea;
+    void main() {
+      int eye = gl_FragCoord.x >= eyeSize.x ? 1 : 0;        // eyes are side by side in the framebuffer
+      vec2 uv = vec2(gl_FragCoord.x / eyeSize.x - float(eye), gl_FragCoord.y / eyeSize.y);
+      float d = texture(depthTex, vec3(uv, float(eye))).r;
+      if (d <= 0.0 || d >= 1.0) discard;                     // no reading here
+      // window depth -> distance along the view axis
+      float z = depthFar > 1e5 ? depthNear / (1.0 - d)
+        : 2.0 * depthNear * depthFar / ((depthFar + depthNear) - (2.0 * d - 1.0) * (depthFar - depthNear));
+      vec4 p = projInv[eye] * vec4(uv * 2.0 - 1.0, -1.0, 1.0);
+      vec3 view = p.xyz / p.w;
+      view *= z / -view.z;
+      vec3 rel = (camWorld[eye] * vec4(view, 1.0)).xyz - headPos;
+      float fwd = dot(rel.xz, headFwd);
+      float side = dot(rel.xz, vec2(headFwd.y, -headFwd.x));
+      float down = -rel.y;
+      if (fwd < box.x || fwd > box.y || down < box.z || down > box.w || abs(side) > halfWidth) discard;
+      gl_FragColor = showArea > 0.5 ? vec4(1.0, 0.24, 0.8, 1.0) : vec4(0.0);
+    }`,
+}));
+cutoutMesh.frustumCulled = false;
+const cutoutScene = new THREE.Scene();
+cutoutScene.add(cutoutMesh);
+
+// Grab this frame's depth texture (call before rendering)
+function updateGuitarDepth() {
+  guitarView.available = false;
+  if (!renderer.xr.isPresenting) return;
+  const session = renderer.xr.getSession(), frame = renderer.xr.getFrame(), binding = renderer.xr.getBinding();
+  if (!session || session.depthUsage !== 'gpu-optimized' || !frame || !binding || !binding.getDepthInformation) return;
+  const pose = frame.getViewerPose(renderer.xr.getReferenceSpace());
+  if (!pose) return;
+  let info;
+  try { info = binding.getDepthInformation(pose.views[0]); } catch (e) { return; }
+  if (!info || info.isValid === false || !info.texture) return;
+  const isArray = info.textureType ? info.textureType === 'texture-array' : session.depthDataFormat === 'unsigned-short';
+  if (!isArray) return; // other depth layouts (e.g. single float textures) aren't handled yet
+  renderer.properties.get(depthArrayTexture).__webglTexture = info.texture;
+  cutoutUniforms.depthNear.value = info.depthNear > 0 ? info.depthNear : 0.1;
+  cutoutUniforms.depthFar.value = info.depthFar > 0 && isFinite(info.depthFar) ? info.depthFar : 1e6;
+  guitarView.available = true;
+}
+
+// Draw the cutout over the finished frame. cameras: the per-eye cameras that just rendered (XR: left, right)
+const _gHead = new THREE.Vector3(), _gFwd = new THREE.Vector3();
+function renderGuitarCutout(cameras, eyeWidth, eyeHeight) {
+  cutoutUniforms.eyeSize.value.set(eyeWidth, eyeHeight);
+  cameras.forEach((cam, i) => {
+    cutoutUniforms.projInv.value[i].copy(cam.projectionMatrixInverse);
+    cutoutUniforms.camWorld.value[i].copy(cam.matrixWorld);
+  });
+  if (cameras.length === 1) { // single view (tests): both slots the same
+    cutoutUniforms.projInv.value[1].copy(cutoutUniforms.projInv.value[0]);
+    cutoutUniforms.camWorld.value[1].copy(cutoutUniforms.camWorld.value[0]);
+  }
+  camera.getWorldPosition(_gHead);
+  camera.getWorldDirection(_gFwd);
+  cutoutUniforms.headPos.value.copy(_gHead);
+  cutoutUniforms.headFwd.value.set(_gFwd.x, _gFwd.z).normalize(); // body faces where you look, ignoring tilt
+  const b = guitarView.box;
+  cutoutUniforms.box.value.set(b.forward[0], b.forward[1], b.down[0], b.down[1]);
+  cutoutUniforms.halfWidth.value = b.side;
+  cutoutUniforms.showArea.value = guitarView.showArea ? 1 : 0;
+  const autoClear = renderer.autoClear;
+  renderer.autoClear = false;
+  renderer.render(cutoutScene, camera);
+  renderer.autoClear = autoClear;
+}
+
+function drawGuitarCutoutXR() {
+  if (!guitarView.enabled || !guitarView.available) return;
+  const xrCam = renderer.xr.getCamera();
+  const vp = xrCam.cameras[0].viewport;
+  renderGuitarCutout(xrCam.cameras, vp.z, vp.w);
+}
 
 // ---------- Phone fallback (gyro look-around + optional Cardboard split screen) ----------
 // For devices without WebXR VR (e.g. phones in Safari or the Mozilla WebXR Viewer). Starts on stage, like VR.
@@ -1677,7 +1837,7 @@ function stopPlay() {
   refreshPhoneUI();
 }
 
-window.__game = { play, human, rig, camera, renderer, mood, music, media, vrPanel }; // debug/test hook
+window.__game = { play, human, rig, camera, renderer, mood, music, media, vrPanel, guitarView, depthArrayTexture, renderGuitarCutout, THREE }; // debug/test hook
 
 const phoneUI = document.createElement('div');
 Object.assign(phoneUI.style, { position: 'fixed', top: '12px', left: '12px', display: 'flex', gap: '8px', zIndex: '999' });
@@ -1782,8 +1942,10 @@ renderer.setAnimationLoop(() => {
     updatePlay(dt, t);
   }
   if (phone.active) updatePhoneCamera();
+  updateGuitarDepth();
   if (phone.active && phone.stereo) stereoEffect.render(scene, camera);
   else renderer.render(scene, camera);
+  if (renderer.xr.isPresenting) drawGuitarCutoutXR();
 });
 </script>
 </body>

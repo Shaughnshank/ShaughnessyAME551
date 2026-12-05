@@ -180,8 +180,35 @@ document.getElementById('ar').addEventListener('click', async () => {
   });
 });
 
+// Quest Browser often refuses the async clipboard API (e.g. right after an AR session), so fall back to the older
+// select-and-copy route, and as a last resort leave the results selected for the system's own Copy
 document.getElementById('copy').addEventListener('click', async () => {
-  try { await navigator.clipboard.writeText(results.join('\n')); log('(Copied to clipboard)'); } catch (e) { log('(Copy failed; select the text and copy it manually)'); }
+  const text = results.join('\n');
+  try {
+    await navigator.clipboard.writeText(text);
+    log('(Copied to clipboard)');
+    return;
+  } catch (e) { /* try the fallback */ }
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  Object.assign(area.style, { position: 'fixed', top: '0', left: '0', opacity: '0' });
+  document.body.appendChild(area);
+  area.focus();
+  area.select();
+  let copied = false;
+  try { copied = document.execCommand('copy'); } catch (e) { /* not supported */ }
+  area.remove();
+  if (copied) {
+    log('(Copied to clipboard)');
+    return;
+  }
+  const range = document.createRange();
+  range.selectNodeContents(logEl);
+  const selection = window.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+  log('(Copy was blocked. The results are selected: use the browser\'s Copy, or long-press the selection.)');
 });
 </script>
 </body>
