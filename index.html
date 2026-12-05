@@ -47,10 +47,11 @@ scene.add(rig);
 
 // In VR the player starts center stage, facing the crowd (rig faces -z by default, so turn it around).
 // Applied only while a session is active so the desktop orbit camera keeps working in world space.
-renderer.xr.addEventListener('sessionstart', () => {
+function placeSpectator() {
   rig.position.set(0, STAGE.h, STAGE.zc + STAGE.d / 2 - 1.8);
   rig.rotation.y = Math.PI;
-});
+}
+renderer.xr.addEventListener('sessionstart', placeSpectator);
 renderer.xr.addEventListener('sessionend', () => {
   rig.position.set(0, 0, 0);
   rig.rotation.y = 0;
@@ -703,6 +704,17 @@ function blocked(x, z) {
   return Math.hypot(x - woman.position.x, z - woman.position.z) < 0.4 + PLAYER_RADIUS;
 }
 
+// Walk cycle: swing legs and arms, easing in and out of it (moving: 0..1)
+function animateWalk(dt, t, moving, running) {
+  play.swingAmp += (moving - play.swingAmp) * (1 - Math.exp(-10 * dt));
+  play.walkPhase += dt * (running ? 9 : 6) * moving;
+  const swing = Math.sin(play.walkPhase) * 0.6 * play.swingAmp;
+  const { armL, armR, legL, legR } = human.userData;
+  legL.rotation.x = swing; legR.rotation.x = -swing;
+  armL.rotation.x = -swing * 0.7 + Math.sin(t * 1.2) * 0.05 * (1 - play.swingAmp);
+  armR.rotation.x = swing * 0.7 - Math.sin(t * 1.2) * 0.05 * (1 - play.swingAmp);
+}
+
 const _playEuler = new THREE.Euler();
 function updatePlay(dt, t) {
   const k = play.keys;
@@ -729,15 +741,7 @@ function updatePlay(dt, t) {
   if (!blocked(human.position.x, nz)) human.position.z = nz;
   human.rotation.y = play.heading;
 
-  // Walk cycle: swing legs and arms, easing in and out of it
-  const moving = Math.min(len, 1);
-  play.swingAmp += (moving - play.swingAmp) * (1 - Math.exp(-10 * dt));
-  play.walkPhase += dt * (running ? 9 : 6) * moving;
-  const swing = Math.sin(play.walkPhase) * 0.6 * play.swingAmp;
-  const { armL, armR, legL, legR } = human.userData;
-  legL.rotation.x = swing; legR.rotation.x = -swing;
-  armL.rotation.x = -swing * 0.7 + Math.sin(t * 1.2) * 0.05 * (1 - play.swingAmp);
-  armR.rotation.x = swing * 0.7 - Math.sin(t * 1.2) * 0.05 * (1 - play.swingAmp);
+  animateWalk(dt, t, Math.min(len, 1), running);
 
   // First-person camera at eye height, slightly ahead of the (hidden) head, with a little head bob
   const bob = Math.abs(Math.sin(play.walkPhase)) * 0.03 * play.swingAmp;
@@ -819,10 +823,98 @@ for (const type of ['pointerup', 'pointercancel']) {
 const hint = document.createElement('div');
 hint.textContent = COARSE ? 'Left stick: move  ·  Drag to look' : 'WASD: move  ·  Shift: run  ·  Mouse: look (click to capture)  ·  Esc: release mouse';
 Object.assign(hint.style, {
-  position: 'fixed', bottom: '12px', left: '50%', transform: 'translateX(-50%)', padding: '6px 12px', borderRadius: '4px',
+  position: 'fixed', top: '12px', left: '50%', transform: 'translateX(-50%)', padding: '6px 12px', borderRadius: '4px',
   background: 'rgba(0,0,0,0.5)', color: '#fff', font: '13px sans-serif', zIndex: '999', display: 'none', pointerEvents: 'none', whiteSpace: 'nowrap',
 });
 document.body.appendChild(hint);
+
+// ----- VR play: the headset drives the body. Left stick moves, right stick snap-turns, A/X toggles play. -----
+const vr = { alignFrames: 0, turnReady: true, toggleHeld: false, startedPlay: false };
+let drawVRSign = () => {}; // set up with the in-headset sign below
+const _head = new THREE.Vector3(), _headQuat = new THREE.Quaternion(), _fwd = new THREE.Vector3(), _off = new THREE.Vector3();
+const _vrEuler = new THREE.Euler(), _yAxis = new THREE.Vector3(0, 1, 0);
+
+function readVRInput() {
+  const input = { moveX: 0, moveY: 0, turn: 0, toggle: false };
+  const session = renderer.xr.getSession();
+  if (!session) return input;
+  for (const source of session.inputSources) {
+    const gp = source.gamepad;
+    if (!gp) continue;
+    const i = gp.axes.length >= 4 ? 2 : 0; // xr-standard mapping puts the thumbstick on axes 2/3
+    const x = gp.axes[i] || 0, y = gp.axes[i + 1] || 0;
+    if (source.handedness === 'left') { input.moveX = x; input.moveY = -y; }
+    if (source.handedness === 'right') input.turn = x;
+    if (gp.buttons[4] && gp.buttons[4].pressed) input.toggle = true; // A (right) or X (left)
+  }
+  return input;
+}
+
+// The camera holds the headset pose relative to the rig (from the last XR frame); returns the heading the body should face.
+function readHead() {
+  rig.updateMatrixWorld();
+  _head.copy(camera.position).applyMatrix4(rig.matrixWorld);
+  _headQuat.copy(rig.quaternion).multiply(camera.quaternion);
+  _fwd.set(0, 0, -1).applyQuaternion(_headQuat);
+  return Math.atan2(_fwd.x, _fwd.z);
+}
+
+// Move the rig so the headset sits in the character's head, looking the way he faces
+function alignRigToBody() {
+  const headYaw = _vrEuler.setFromQuaternion(camera.quaternion, 'YXZ').y;
+  rig.rotation.y = play.heading + Math.PI - headYaw;
+  _off.set(camera.position.x, 0, camera.position.z).applyAxisAngle(_yAxis, rig.rotation.y);
+  rig.position.set(
+    human.position.x + Math.sin(play.heading) * 0.1 - _off.x,
+    STAGE.h,
+    human.position.z + Math.cos(play.heading) * 0.1 - _off.z,
+  );
+}
+
+function snapTurn(angle) {
+  _off.copy(rig.position).sub(_head).applyAxisAngle(_yAxis, angle); // pivot around the head, not the rig origin
+  rig.position.copy(_head).add(_off);
+  rig.rotation.y += angle;
+}
+
+function updateVRPlay(dt, t, input) {
+  // Wait for a real headset pose before snapping into the body
+  if (vr.alignFrames > 0) {
+    if (--vr.alignFrames === 0) alignRigToBody();
+    return;
+  }
+  const heading = readHead();
+  const sin = Math.sin(heading), cos = Math.cos(heading);
+  const bx = _head.x - sin * 0.1, bz = _head.z - cos * 0.1; // body center sits just behind the eyes
+
+  // Smooth locomotion relative to where you're looking (same axes as the desktop controls)
+  const dead = (v) => (Math.abs(v) < 0.15 ? 0 : v);
+  const ix = dead(input.moveX), iy = dead(input.moveY);
+  let dx = (sin * iy - cos * ix) * 2.5 * dt, dz = (cos * iy + sin * ix) * 2.5 * dt;
+  if (!blocked(bx, bz)) { // if you've physically walked into something, let the stick move you out
+    if (blocked(bx + dx, bz)) dx = 0;
+    if (blocked(bx + dx, bz + dz)) dz = 0;
+  }
+  rig.position.x += dx;
+  rig.position.z += dz;
+  _head.x += dx;
+  _head.z += dz;
+
+  // Snap turn: one 30 degree step per flick
+  if (Math.abs(input.turn) > 0.7 && vr.turnReady) {
+    snapTurn(-Math.sign(input.turn) * Math.PI / 6);
+    vr.turnReady = false;
+  } else if (Math.abs(input.turn) < 0.3) {
+    vr.turnReady = true;
+  }
+
+  // The body follows the head (stick movement and physical walking), scaled to the player's eye height
+  const speed = Math.hypot(bx + dx - human.position.x, bz + dz - human.position.z) / Math.max(dt, 1e-3);
+  human.position.set(bx + dx, STAGE.h, bz + dz);
+  human.rotation.y = play.heading = heading;
+  human.scale.setScalar(THREE.MathUtils.clamp(camera.position.y / EYE_HEIGHT, 0.8, 1.15));
+  animateWalk(dt, t, Math.min(speed / 2.5, 1), false);
+}
 
 function startPlay() {
   stopPhone();
@@ -831,6 +923,7 @@ function startPlay() {
   for (const part of human.userData.headParts) part.visible = false; // we're looking out of the head
   stick.style.display = COARSE ? '' : 'none';
   hint.style.display = '';
+  if (renderer.xr.isPresenting) vr.alignFrames = 2;
   refreshPhoneUI();
 }
 
@@ -844,13 +937,18 @@ function stopPlay() {
   const { legL, legR } = human.userData;
   legL.rotation.x = legR.rotation.x = 0;
   stick.style.display = hint.style.display = 'none';
+  human.scale.setScalar(1);
   controls.enabled = true;
-  camera.position.set(0, 3.2, 4);
-  controls.update(); // back to the orbit overview
+  if (renderer.xr.isPresenting) {
+    placeSpectator();
+  } else {
+    camera.position.set(0, 3.2, 4);
+    controls.update(); // back to the orbit overview
+  }
   refreshPhoneUI();
 }
 
-window.__game = { play, human }; // debug/test hook
+window.__game = { play, human, rig, camera }; // debug/test hook
 
 const phoneUI = document.createElement('div');
 Object.assign(phoneUI.style, { position: 'fixed', top: '12px', left: '12px', display: 'flex', gap: '8px', zIndex: '999' });
@@ -872,12 +970,54 @@ function refreshPhoneUI() {
   lookBtn.style.display = idle && navigator.maxTouchPoints > 0 ? '' : 'none'; // gyro look-around: phones and tablets only
   cardboardBtn.style.display = phone.active ? '' : 'none';
   exitBtn.style.display = idle ? 'none' : '';
-  vrButton.style.display = idle ? '' : 'none';
+  vrButton.style.display = phone.active ? 'none' : '';
+  drawVRSign(play.active);
 }
 refreshPhoneUI();
 document.body.appendChild(phoneUI);
-renderer.xr.addEventListener('sessionstart', () => { stopPhone(); stopPlay(); phoneUI.style.display = 'none'; });
-renderer.xr.addEventListener('sessionend', () => { phoneUI.style.display = 'flex'; });
+// VR starts in play mode: you are the blue-haired performer (A/X switches to spectating)
+renderer.xr.addEventListener('sessionstart', () => {
+  stopPhone();
+  vr.startedPlay = !play.active;
+  if (play.active) vr.alignFrames = 2; // become him once the headset pose arrives
+  else startPlay();
+  phoneUI.style.display = 'none';
+  vrSign.visible = true;
+});
+renderer.xr.addEventListener('sessionend', () => {
+  phoneUI.style.display = 'flex';
+  vrSign.visible = false;
+  human.scale.setScalar(1);
+  if (vr.startedPlay) stopPlay(); // back to the page as it was before entering VR
+});
+
+// In-headset instructions, on a small sign at the front of the stage
+const vrSign = (() => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024; canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  drawVRSign = (playing) => {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = 'rgba(0,0,0,0.75)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 64px sans-serif';
+    ctx.fillText(playing ? 'Press A or X to spectate' : 'Press A or X to play as blue hair', 512, 100);
+    ctx.font = '44px sans-serif';
+    ctx.fillText('Left stick: move   ·   Right stick: turn', 512, 190);
+    tex.needsUpdate = true;
+  };
+  drawVRSign(false);
+  const sign = new THREE.Mesh(new THREE.PlaneGeometry(1, 0.25), new THREE.MeshBasicMaterial({ map: tex, transparent: true, fog: false }));
+  sign.position.set(0, STAGE.h + 1.0, STAGE.zc + STAGE.d / 2 - 0.4); // just in front of the VR start spot
+  sign.rotation.set(0.35, Math.PI, 0); // faces the start spot (-z), tilted up toward the eyes
+  sign.visible = false;
+  scene.add(sign);
+  return sign;
+})();
 
 // ---------- Resize + render loop ----------
 window.addEventListener('resize', () => {
@@ -898,7 +1038,14 @@ renderer.setAnimationLoop(() => {
     person.userData.armR.rotation.x = -Math.sin(t * 1.2 + phase) * 0.05;
   }
   updateVenue(t);
-  if (play.active) updatePlay(dt, t);
+  if (renderer.xr.isPresenting) {
+    const input = readVRInput();
+    if (input.toggle && !vr.toggleHeld) (play.active ? stopPlay : startPlay)();
+    vr.toggleHeld = input.toggle;
+    if (play.active) updateVRPlay(dt, t, input);
+  } else if (play.active) {
+    updatePlay(dt, t);
+  }
   if (phone.active) updatePhoneCamera();
   if (phone.active && phone.stereo) stereoEffect.render(scene, camera);
   else renderer.render(scene, camera);
