@@ -1405,7 +1405,7 @@ loadLibrary();
 // ---------- Guitar view: see your real guitar through a depth-based cutout ----------
 // On headsets with passthrough (Quest 3) the session is immersive-ar with depth sensing. After the stadium is drawn:
 //  1. Mask pass (at 1/3 resolution): for every pixel, read the real-world depth, rebuild the 3D point, and decide how
-//     much it belongs to the guitar. With hand tracking, "the guitar" is a guitar-shaped volume along the line between
+//     much it belongs to the guitar. With hand tracking, "the guitar" is a guitar-shaped volume (oval body + neck) along the line between
 //     your two hands; otherwise it's a fixed box in front of your body. The mask is blended with the previous frames so
 //     the outline doesn't shimmer as the depth readings jitter.
 //  2. Composite pass: fade the stadium out where the mask is (soft edges, a faint dark rim around it), so passthrough
@@ -1428,7 +1428,8 @@ const guitarView = {
   // Hand tracking: positions (world) of the strumming and fretting hands, smoothed; valid while both are tracked
   hands: { valid: false, strum: new THREE.Vector3(), fret: new THREE.Vector3(), lastSeen: -1 },
   // the guitar volume built from the hands, along the body-to-headstock axis through both hands (meters)
-  guitarShape: { bodyBack: 0.3, headstock: 0.75, bodyFront: 0.12, bodyRadius: 0.22, neckRadius: 0.1 },
+  // body: an oval centered a little behind the strumming hand (half-length along the guitar, radius across it)
+  guitarShape: { bodyCenterBack: 0.08, bodyHalfLength: 0.26, bodyRadius: 0.22, headstock: 0.75, neckRadius: 0.1 },
 };
 try {
   const saved = JSON.parse(localStorage.getItem('guitarFit'));
@@ -1468,9 +1469,9 @@ const maskUniforms = {
   rise: { value: 0.6 },
   fall: { value: 0.35 },
   handMode: { value: 0 },
-  segA: { value: new THREE.Vector3() },
+  bodyCenter: { value: new THREE.Vector3() },
   segB: { value: new THREE.Vector3() },
-  bodyEnd: { value: 0.42 },
+  bodyHalfLength: { value: 0.26 },
   bodyRadius: { value: 0.22 },
   neckRadius: { value: 0.1 },
 };
@@ -1493,8 +1494,8 @@ const maskMaterial = new THREE.ShaderMaterial({
     uniform vec4 box;        // forward min/max, down min/max
     uniform float halfWidth, expand, rise, fall;
     uniform float handMode;
-    uniform vec3 segA, segB; // guitar axis: bottom of the body -> tip of the headstock
-    uniform float bodyEnd, bodyRadius, neckRadius;
+    uniform vec3 bodyCenter, segB; // guitar axis: middle of the body -> tip of the headstock
+    uniform float bodyHalfLength, bodyRadius, neckRadius;
 
     // The real surface seen at this uv, in world space (false where there's no depth reading)
     bool surfacePoint(vec2 uv, int eye, out vec3 world) {
@@ -1518,10 +1519,16 @@ const maskMaterial = new THREE.ShaderMaterial({
     }
     // Guitar-shaped volume around the axis through your hands: a fat body section, then a thin neck
     bool inGuitar(vec3 w) {
-      vec3 ab = segB - segA;
-      float len = length(ab);
-      float t = clamp(dot(w - segA, ab / len), 0.0, len);
-      return distance(w, segA + ab / len * t) <= (t < bodyEnd ? bodyRadius : neckRadius);
+      vec3 axis = segB - bodyCenter;
+      float len = length(axis);
+      axis /= len;
+      vec3 rel = w - bodyCenter;
+      float t = dot(rel, axis);
+      vec3 across = rel - axis * t;
+      // rounded body: an oval (ellipsoid) around the body center
+      if ((t * t) / (bodyHalfLength * bodyHalfLength) + dot(across, across) / (bodyRadius * bodyRadius) <= 1.0) return true;
+      // neck: a tube from the body out to the headstock
+      return distance(w, bodyCenter + axis * clamp(t, 0.0, len)) <= neckRadius;
     }
     bool inRegion(vec2 uv, int eye) {
       vec3 w;
@@ -1691,9 +1698,9 @@ function renderGuitarCutout(cameras, eyeWidth, frameWidth, frameHeight) {
   maskUniforms.handMode.value = hands.valid ? 1 : 0;
   if (hands.valid) {
     _axis.subVectors(hands.fret, hands.strum).normalize();
-    maskUniforms.segA.value.copy(hands.strum).addScaledVector(_axis, -g.bodyBack);
+    maskUniforms.bodyCenter.value.copy(hands.strum).addScaledVector(_axis, -g.bodyCenterBack);
     maskUniforms.segB.value.copy(hands.strum).addScaledVector(_axis, g.headstock);
-    maskUniforms.bodyEnd.value = g.bodyBack + g.bodyFront;
+    maskUniforms.bodyHalfLength.value = g.bodyHalfLength;
     maskUniforms.bodyRadius.value = g.bodyRadius;
     maskUniforms.neckRadius.value = g.neckRadius;
   }
