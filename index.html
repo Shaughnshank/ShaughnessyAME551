@@ -1409,7 +1409,10 @@ const guitarView = {
   showArea: false,   // tint the cutout pink instead of see-through, to check where it is
   // the box, in meters relative to your eyes: forward, below, and to either side (a guitar neck reaches ~0.7m sideways).
   // Reach and height are adjustable in VR (music panel) and remembered on the headset.
-  box: { forward: [0.05, 0.6], down: [0.3, 1.0], side: 0.75 },
+  box: { forward: [0.05, 0.4], down: [0.05, 0.75], side: 0.75 },
+  // grow the cutout this far (meters, at guitar distance) around everything in the box: Quest's depth is coarse and
+  // blurs at edges, which would otherwise clip the neck, headstock and the rim of the body
+  expand: 0.04,
 };
 try {
   const saved = JSON.parse(localStorage.getItem('guitarFit'));
@@ -1439,6 +1442,7 @@ const cutoutUniforms = {
   box: { value: new THREE.Vector4() },
   halfWidth: { value: 0.75 },
   showArea: { value: 0 },
+  expand: { value: 0.04 },
 };
 const cutoutMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
   uniforms: cutoutUniforms, // (three compiles this as GLSL ES 3.0 on WebGL2, so texture() and sampler2DArray work)
@@ -1457,11 +1461,11 @@ const cutoutMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.Shade
     uniform vec4 box;        // forward min/max, down min/max
     uniform float halfWidth;
     uniform float showArea;
-    void main() {
-      int eye = gl_FragCoord.x >= eyeSize.x ? 1 : 0;        // eyes are side by side in the framebuffer
-      vec2 uv = vec2(gl_FragCoord.x / eyeSize.x - float(eye), gl_FragCoord.y / eyeSize.y);
+    uniform float expand;
+    // Is the real surface seen at this uv inside the guitar box?
+    bool inBox(vec2 uv, int eye) {
       float d = texture(depthTex, vec3(uv, float(eye))).r;
-      if (d <= 0.0 || d >= 1.0) discard;                     // no reading here
+      if (d <= 0.0 || d >= 1.0) return false;                // no reading here
       // window depth -> distance along the view axis
       float z = depthFar > 1e5 ? depthNear / (1.0 - d)
         : 2.0 * depthNear * depthFar / ((depthFar + depthNear) - (2.0 * d - 1.0) * (depthFar - depthNear));
@@ -1472,7 +1476,21 @@ const cutoutMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.Shade
       float fwd = dot(rel.xz, headFwd);
       float side = dot(rel.xz, vec2(headFwd.y, -headFwd.x));
       float down = -rel.y;
-      if (fwd < box.x || fwd > box.y || down < box.z || down > box.w || abs(side) > halfWidth) discard;
+      return fwd >= box.x && fwd <= box.y && down >= box.z && down <= box.w && abs(side) <= halfWidth;
+    }
+    void main() {
+      int eye = gl_FragCoord.x >= eyeSize.x ? 1 : 0;        // eyes are side by side in the framebuffer
+      vec2 uv = vec2(gl_FragCoord.x / eyeSize.x - float(eye), gl_FragCoord.y / eyeSize.y);
+      bool hit = inBox(uv, eye);
+      if (!hit && expand > 0.0) {
+        // grow the cutout: also cut pixels within ~expand meters (on screen, at guitar distance) of an in-box pixel
+        vec2 r = expand / 0.45 * 0.5 / vec2(projInv[eye][0][0], projInv[eye][1][1]);
+        for (int i = 0; i < 8 && !hit; i++) {
+          float a = float(i) * 0.7853982;
+          hit = inBox(uv + r * vec2(cos(a), sin(a)), eye) || inBox(uv + 0.5 * r * vec2(cos(a), sin(a)), eye);
+        }
+      }
+      if (!hit) discard;
       gl_FragColor = showArea > 0.5 ? vec4(1.0, 0.24, 0.8, 1.0) : vec4(0.0);
     }`,
 }));
@@ -1518,6 +1536,7 @@ function renderGuitarCutout(cameras, eyeWidth, eyeHeight) {
   const b = guitarView.box;
   cutoutUniforms.box.value.set(b.forward[0], b.forward[1], b.down[0], b.down[1]);
   cutoutUniforms.halfWidth.value = b.side;
+  cutoutUniforms.expand.value = guitarView.expand;
   cutoutUniforms.showArea.value = guitarView.showArea ? 1 : 0;
   const autoClear = renderer.autoClear;
   renderer.autoClear = false;
