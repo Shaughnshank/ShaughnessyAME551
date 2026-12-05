@@ -46,3 +46,32 @@ test('music: add a song, play it, seek; the crowd gets excited in the loud part'
   await expect(page.locator('#music')).toBeHidden();
   expect(errors).toEqual([]);
 });
+
+test.describe('small window (like the Quest browser)', () => {
+  test.use({ viewport: { width: 800, height: 450 } });
+
+  test('panel fits on screen and explains problems instead of doing nothing', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Music' }).click();
+
+    // Every control is inside the window, not cut off below it
+    for (const name of ['-10s', 'Play', '+10s', 'Close music panel']) {
+      const box = await page.getByRole('button', { name, exact: true }).boundingBox();
+      expect(box.y + box.height).toBeLessThanOrEqual(450);
+    }
+    const panel = await page.locator('#music').boundingBox();
+    expect(panel.y + panel.height).toBeLessThanOrEqual(450);
+
+    // Play with no songs says why
+    await page.getByRole('button', { name: 'Play', exact: true }).click();
+    await expect(page.getByRole('status')).toContainText('No songs yet');
+
+    // A file the browser can't decode says so
+    await page.locator('#music input[type=file]').setInputFiles({ name: 'Broken.mp3', mimeType: 'audio/mpeg', buffer: Buffer.from('not really audio') });
+    await page.locator('#music .song span', { hasText: 'Broken' }).click();
+    await expect(page.getByRole('status')).toContainText("Couldn't play");
+    expect(errors).toEqual([]);
+  });
+});

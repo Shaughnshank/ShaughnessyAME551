@@ -887,7 +887,7 @@ camera.add(listener);
 const media = document.createElement('video');
 media.playsInline = true;
 media.crossOrigin = 'anonymous';
-const music = { songs: [], current: null, url: null, analyser: null, filter: '' };
+const music = { songs: [], current: null, url: null, analyser: null, filter: '', status: '' };
 
 // Side-fill monitors behind the performers (two of the four speaker positions)
 for (const sx of [-1, 1]) {
@@ -993,21 +993,39 @@ async function removeSong(song) {
 }
 
 // ----- Transport -----
-async function playSong(song) {
+function setMusicStatus(text) {
+  music.status = text;
+  refreshMusicUI();
+}
+async function startPlayback() {
   buildAudioGraph();
   listener.context.resume();
+  try {
+    await media.play();
+    setMusicStatus('');
+  } catch (e) {
+    if (e.name === 'NotAllowedError') setMusicStatus('The browser blocked playback. Press Play on the page once, then try again.');
+    else if (e.name !== 'AbortError') setMusicStatus(`Couldn't play "${music.current.name}": ${e.message}`); // AbortError = another song was picked
+  }
+}
+function playSong(song) {
   if (music.url) URL.revokeObjectURL(music.url);
   music.url = URL.createObjectURL(song.blob);
   music.current = song;
   media.src = music.url;
-  try { await media.play(); } catch (e) { console.warn('Playback was blocked or failed:', e.message); }
-  refreshMusicUI();
+  return startPlayback();
 }
 function togglePause() {
-  if (!music.current) { if (music.songs.length) playSong(filteredSongs()[0] || music.songs[0]); return; }
-  listener.context.resume();
-  if (media.paused) media.play(); else media.pause();
+  if (!music.current) {
+    if (music.songs.length) playSong(filteredSongs()[0] || music.songs[0]);
+    else setMusicStatus('No songs yet. Use Add songs to pick audio or video files on this device.');
+    return;
+  }
+  if (media.paused) startPlayback(); else media.pause();
 }
+media.addEventListener('error', () => {
+  if (music.current) setMusicStatus(`Couldn't play "${music.current.name}": this browser can't decode that file. Try an MP3, M4A or MP4.`);
+});
 function seekTo(seconds) {
   if (music.current && isFinite(media.duration)) media.currentTime = THREE.MathUtils.clamp(seconds, 0, media.duration);
 }
@@ -1093,13 +1111,17 @@ function spectrumBands(n) {
 // ----- Page UI: a slide-out panel, toggled with the Music button or the M key -----
 const musicStyle = document.createElement('style');
 musicStyle.textContent = `
-  #music { position: fixed; top: 60px; right: 12px; width: min(340px, calc(100vw - 24px)); max-height: calc(100vh - 80px); overflow: auto;
+  #music { position: fixed; top: 60px; right: 12px; bottom: 12px; width: min(360px, calc(100vw - 24px)); flex-direction: column;
     box-sizing: border-box; padding: 12px; border: 1px solid rgba(255,255,255,0.3); border-radius: 8px; background: rgba(10,10,20,0.88);
-    color: #fff; font: 13px sans-serif; z-index: 1000; display: none; }
+    color: #fff; font: 15px sans-serif; z-index: 1000; display: none; overflow: hidden; }
   #music .row { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
   #music button, #music .add { padding: 8px 12px; border: 1px solid #fff; border-radius: 4px; background: rgba(255,255,255,0.08); color: #fff; font: inherit; cursor: pointer; }
   #music input[type=search] { width: 100%; box-sizing: border-box; padding: 8px; border-radius: 4px; border: 1px solid #fff6; background: #0008; color: #fff; font: inherit; }
-  #music .list { margin: 8px 0; max-height: 34vh; overflow: auto; }
+  #music > * { flex-shrink: 0; } /* only the song list gives up space on short screens */
+  #music .list { margin-top: 8px; flex: 1 1 auto; flex-shrink: 1; min-height: 48px; overflow: auto; }
+  #music .status:empty { display: none; }
+  #music .status { margin-bottom: 8px; padding: 8px; border-radius: 4px; background: rgba(255,200,0,0.2); color: #ffe27a; }
+  #music .now { margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #music .song { display: flex; align-items: center; gap: 6px; padding: 6px; border-radius: 4px; cursor: pointer; }
   #music .song:hover { background: rgba(255,255,255,0.1); }
   #music .song.current { background: rgba(255,61,203,0.35); }
@@ -1113,14 +1135,15 @@ const musicPanel = document.createElement('div');
 musicPanel.id = 'music';
 musicPanel.innerHTML = `
   <div class="row"><strong>Music</strong><button data-act="close" aria-label="Close music panel">Close</button></div>
-  <div class="row"><label class="add">Add songs<input type="file" accept="audio/*,video/*" multiple hidden></label><span class="hint">Your own audio or video files</span></div>
-  <input type="search" placeholder="Search your songs" aria-label="Search your songs">
-  <div class="list"></div>
+  <div class="status" role="status"></div>
   <div class="now">Nothing playing</div>
   <input class="seek" type="range" min="0" max="0" step="0.1" value="0" aria-label="Song position">
   <div class="row"><span class="time">0:00 / 0:00</span></div>
   <div class="row"><button data-act="back">-10s</button><button data-act="play">Play</button><button data-act="fwd">+10s</button></div>
-  <label>Volume <input class="vol" type="range" min="0" max="1" step="0.01" value="0.8"></label>
+  <label class="row">Volume <input class="vol" type="range" min="0" max="1" step="0.01" value="0.8"></label>
+  <div class="row"><label class="add">Add songs<input type="file" accept="audio/*,video/*" multiple hidden></label><span class="hint">Audio or video files on this device</span></div>
+  <input type="search" placeholder="Search your songs" aria-label="Search your songs">
+  <div class="list"></div>
 `;
 document.body.appendChild(musicPanel);
 const $ = (sel) => musicPanel.querySelector(sel);
@@ -1140,7 +1163,7 @@ musicPanel.addEventListener('click', (e) => {
   if (act === 'fwd') skip(10);
 });
 function toggleMusicPanel(show = musicPanel.style.display === 'none' || !musicPanel.style.display) {
-  musicPanel.style.display = show ? 'block' : 'none';
+  musicPanel.style.display = show ? 'flex' : 'none';
 }
 window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyM' && !(e.target instanceof HTMLInputElement)) toggleMusicPanel();
@@ -1154,6 +1177,7 @@ function refreshMusicUI(timeOnly = false) {
   if (timeOnly) return;
   $('[data-act=play]').textContent = media.paused ? 'Play' : 'Pause';
   $('.now').textContent = music.current ? `Now playing: ${music.current.name}` : 'Nothing playing';
+  $('.status').textContent = music.status;
   const list = $('.list');
   list.replaceChildren();
   const songs = filteredSongs();
@@ -1186,7 +1210,8 @@ const vrPanel = (() => {
   const ctx = canvas.getContext('2d');
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.625), new THREE.MeshBasicMaterial({ map: tex, transparent: true, fog: false, toneMapped: false }));
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.625), new THREE.MeshBasicMaterial({ map: tex, transparent: true, fog: false, toneMapped: false, depthTest: false }));
+  mesh.renderOrder = 10; // drawn over everything, so nothing on stage can cut into it
   mesh.visible = false;
   scene.add(mesh);
   const panel = { mesh, dirty: true, page: 0, buttons: [], lastDraw: 0 };
@@ -1220,6 +1245,7 @@ const vrPanel = (() => {
     ctx.textAlign = 'left';
     ctx.font = '32px sans-serif';
     ctx.fillText(music.current ? music.current.name : 'Nothing playing', 40, 120, W - 80);
+
     // seek bar
     const frac = isFinite(media.duration) && media.duration > 0 ? media.currentTime / media.duration : 0;
     ctx.fillStyle = 'rgba(255,255,255,0.2)';
@@ -1229,7 +1255,14 @@ const vrPanel = (() => {
     panel.buttons.push({ x: 40, y: 140, w: W - 80, h: 50, action: (u) => seekTo(u * media.duration) });
     ctx.fillStyle = '#fff';
     ctx.font = '28px sans-serif';
-    ctx.fillText(`${fmt(media.currentTime)} / ${fmt(media.duration)}`, 40, 222);
+    ctx.textAlign = 'right';
+    ctx.fillText(`${fmt(media.currentTime)} / ${fmt(media.duration)}`, W - 40, 222);
+    ctx.textAlign = 'left';
+    if (music.status) { // problems (no songs, blocked playback, unplayable file) show here
+      ctx.fillStyle = '#ffe27a';
+      ctx.font = '26px sans-serif';
+      ctx.fillText(music.status, 40, 222, W - 260);
+    }
     // transport
     button(260, 240, 150, 70, '-10s', () => skip(-10));
     button(437, 240, 150, 70, media.paused ? 'Play' : 'Pause', togglePause, !media.paused);
