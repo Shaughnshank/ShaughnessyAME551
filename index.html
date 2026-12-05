@@ -355,14 +355,14 @@ function drawPlasma(s, t) {
   }
   s.tex.needsUpdate = true;
 }
-function drawBars(s, t, hueShift) {
+function drawBars(s, t, hueShift, bands = null) { // bands: real spectrum levels (0..1) while music plays
   const { ctx, canvas: c } = s;
   ctx.globalCompositeOperation = 'source-over';
   ctx.fillStyle = '#05010f';
   ctx.fillRect(0, 0, c.width, c.height);
   const n = 10, bw = c.width / n;
   for (let i = 0; i < n; i++) {
-    const level = 0.25 + 0.7 * Math.abs(Math.sin(t * 3 + i * 0.9) * Math.cos(t * 1.7 + i));
+    const level = bands ? 0.05 + 0.95 * bands[i] : 0.25 + 0.7 * Math.abs(Math.sin(t * 3 + i * 0.9) * Math.cos(t * 1.7 + i));
     ctx.fillStyle = `hsl(${(hueShift + i * 14 + t * 20) % 360},100%,55%)`;
     ctx.fillRect(i * bw + 2, c.height * (1 - level), bw - 4, c.height * level);
   }
@@ -409,15 +409,23 @@ for (const [x, z] of [[-5, 9.2], [5, 9.2], [-5, 14.8], [5, 14.8]]) box(0.15, 4, 
 box(11, 0.3, 7, 0x101014, 0, 4.1, 12);
 
 // ----- Crowd: instanced people, animated on the GPU so tens of thousands stay cheap -----
-// Each instance gets aAnim = (phase, bob speed, wave amount); the vertex shader bobs people and waves raised arms.
-const crowdTime = { value: 0 };
+// Each instance gets aAnim = (phase, jump-height variation, wave amount). The music's mood drives the motion:
+// uExcite 0 = mellow (gentle sway), 1 = excited (jumping on the beat, waving hard); uBeat counts beats.
+const crowdUniforms = { uTime: { value: 0 }, uExcite: { value: 0.3 }, uBeat: { value: 0 } };
+const CROWD_UNIFORMS_GLSL = 'uniform float uTime;\nuniform float uExcite;\nuniform float uBeat;\nattribute vec3 aAnim;';
+function crowdMotionGLSL(wave) {
+  return `
+      float ph = aAnim.x, hop = 0.7 + 0.15 * (aAnim.y - 3.0);
+      transformed.x += sin(uTime * 1.3 + ph) * 0.05 * (1.0 - uExcite) * transformed.y; // mellow sway
+      transformed.x += sin(uBeat * 3.14159 + ph) * (${wave}) * (0.4 + uExcite);         // arms wave in time
+      float b = fract(uBeat + ph * 0.04);
+      transformed.y += pow(sin(b * 3.14159), 1.5) * (0.03 + 0.32 * uExcite * uExcite) * hop; // jump on the beat`;
+}
 function animateCrowd(shader) {
-  shader.uniforms.uTime = crowdTime;
+  Object.assign(shader.uniforms, crowdUniforms);
   shader.vertexShader = shader.vertexShader
-    .replace('#include <common>', '#include <common>\nuniform float uTime;\nattribute vec3 aAnim;')
-    .replace('#include <begin_vertex>', `#include <begin_vertex>
-      transformed.x += sin(uTime * 5.0 + aAnim.x) * transformed.y * aAnim.z;
-      transformed.y += abs(sin(uTime * aAnim.y + aAnim.x)) * 0.06;`);
+    .replace('#include <common>', `#include <common>\n${CROWD_UNIFORMS_GLSL}`)
+    .replace('#include <begin_vertex>', `#include <begin_vertex>${crowdMotionGLSL('transformed.y * aAnim.z')}`);
 }
 const crowdMat = new THREE.MeshStandardMaterial({ roughness: 0.8 });
 crowdMat.onBeforeCompile = animateCrowd;
@@ -596,20 +604,17 @@ function personGeometry(armsUp) {
 
 const detailedMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75 });
 detailedMat.onBeforeCompile = (shader) => {
-  shader.uniforms.uTime = crowdTime;
+  Object.assign(shader.uniforms, crowdUniforms);
   shader.vertexShader = shader.vertexShader
     .replace('#include <common>', `#include <common>
-      uniform float uTime;
-      attribute vec3 aAnim;
+      ${CROWD_UNIFORMS_GLSL}
       attribute float aPart;
       attribute float aWave;
       attribute vec3 aShirt;
       attribute vec3 aSkin;
       attribute vec3 aHair;
       attribute vec3 aPants;`)
-    .replace('#include <begin_vertex>', `#include <begin_vertex>
-      transformed.x += sin(uTime * 5.0 + aAnim.x) * aWave;
-      transformed.y += abs(sin(uTime * aAnim.y + aAnim.x)) * 0.06;`)
+    .replace('#include <begin_vertex>', `#include <begin_vertex>${crowdMotionGLSL('aWave')}`)
     .replace('#include <color_vertex>', `#include <color_vertex>
       if (aPart > 0.5) vColor = aPart < 1.5 ? aShirt : aPart < 2.5 ? aSkin : aPart < 3.5 ? aHair : aPants;`);
 };
@@ -668,22 +673,30 @@ const phoneLights = (() => {
   return pts;
 })();
 
-// Per-frame venue animation (screens, LEDs, beams, crowd)
-function updateVenue(t) {
-  drawPlasma(mainScreen, t);
-  drawBars(leftScreen, t, 280);
-  drawBars(rightScreen, t, 160);
-  ledMat.color.setHSL((t * 0.1) % 1, 1, 0.55);
-  ribbon.material.color.setHSL((t * 0.05 + 0.5) % 1, 1, 0.5);
-  fillPink.intensity = 1.2 + Math.sin(t * 4) * 0.3;
-  fillBlue.intensity = 1.2 + Math.cos(t * 4) * 0.3;
-  phoneLights.material.opacity = 0.75 + Math.sin(t * 2) * 0.15;
+// Per-frame venue animation (screens, LEDs, beams, crowd), following the music's mood:
+// mellow parts = slow, dim, narrow light sweeps and lots of phone lights; loud parts = fast sweeps and flashes on the beat
+let lampTime = 0, screenTime = 0;
+function updateVenue(t, dt) {
+  const e = mood.excite, pulse = mood.beatPulse * e;
+  screenTime += dt * (0.4 + 1.6 * e);
+  drawPlasma(mainScreen, screenTime);
+  const bands = spectrumBands(10);
+  drawBars(leftScreen, t, 280, bands);
+  drawBars(rightScreen, t, 160, bands);
+  ledMat.color.setHSL((t * 0.1) % 1, 1, 0.3 + 0.25 * e + 0.2 * pulse);
+  ribbon.material.color.setHSL((t * 0.05 + 0.5) % 1, 1, 0.3 + 0.2 * e + 0.2 * pulse);
+  fillPink.intensity = 0.5 + 1.2 * e + 1.0 * pulse;
+  fillBlue.intensity = 0.5 + 1.2 * e + 1.0 * pulse;
+  phoneLights.material.opacity = 0.25 + 0.7 * (1 - e) + Math.sin(t * 2) * 0.05;
+  lampTime += dt * (0.3 + 1.7 * e);
+  const swing = 0.2 + 0.5 * e;
   for (const l of lamps) {
-    l.pivot.rotation.x = Math.sin(t * 0.8 + l.phase) * 0.55;
-    l.pivot.rotation.z = Math.cos(t * 0.6 + l.phase) * 0.55;
-    l.beamMat.color.setHSL((l.hue + t * 0.05) % 1, 1, 0.5);
+    l.pivot.rotation.x = Math.sin(lampTime * 0.8 + l.phase) * swing;
+    l.pivot.rotation.z = Math.cos(lampTime * 0.6 + l.phase) * swing;
+    l.beamMat.color.setHSL((l.hue + lampTime * 0.05) % 1, 1, 0.5);
+    l.beamMat.opacity = 0.03 + 0.07 * e + 0.12 * pulse;
   }
-  crowdTime.value = t;
+  crowdUniforms.uTime.value = t;
 }
 
 // ---------- Interactive objects ----------
@@ -836,6 +849,10 @@ function onSelectStart(event) {
   raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
   raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
 
+  if (vrPanel.mesh.visible) {
+    const panelHit = raycaster.intersectObject(vrPanel.mesh, false)[0];
+    if (panelHit) { vrPanel.press(panelHit.uv); return; }
+  }
   const hit = raycaster.intersectObjects(interactables, false)[0];
   if (hit) hit.object.material.color.setHex(Math.random() * 0xffffff);
 }
@@ -860,6 +877,409 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   const hit = raycaster.intersectObjects(interactables, false)[0];
   if (hit) hit.object.material.color.setHex(Math.random() * 0xffffff);
 });
+
+// ---------- Music: your own songs, on the stage screen, through spatialized stadium speakers ----------
+// Songs are audio/video files you add; they're kept in the browser (IndexedDB) so they survive reloads.
+// Audio: backline monitors behind the performers + the two delay towers in the crowd, each a positional (HRTF) source
+// delayed by the sound's travel time to you, plus a heavy stadium reverb. An analyser drives the crowd and lights (mood).
+const listener = new THREE.AudioListener();
+camera.add(listener);
+const media = document.createElement('video');
+media.playsInline = true;
+media.crossOrigin = 'anonymous';
+const music = { songs: [], current: null, url: null, analyser: null, filter: '' };
+
+// Side-fill monitors behind the performers (two of the four speaker positions)
+for (const sx of [-1, 1]) {
+  box(1.3, 2.4, 1.0, 0x0c0c10, sx * 10, STAGE.h + 1.2, SPOT_Z - 2, { shadow: true });
+  for (let i = 0; i < 4; i++) box(1.1, 0.04, 0.02, 0x30303a, sx * 10, STAGE.h + 0.4 + i * 0.5, SPOT_Z - 1.49);
+}
+const SPEAKERS = [
+  [-10, STAGE.h + 1.2, SPOT_Z - 2], [10, STAGE.h + 1.2, SPOT_Z - 2], // stage monitors behind you
+  [-22, 14, -4.6], [22, 14, -4.6],                                   // delay towers in the crowd
+];
+const speakers = [];
+
+function stadiumImpulse(ctx, seconds) {
+  const rate = ctx.sampleRate, len = Math.floor(rate * seconds), ir = ctx.createBuffer(2, len, rate);
+  for (let ch = 0; ch < 2; ch++) {
+    const data = ir.getChannelData(ch);
+    let lp = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / len;
+      lp += (Math.random() * 2 - 1 - lp) * (0.6 - 0.45 * t); // tail gets darker as it decays
+      data[i] = lp * Math.pow(1 - t, 3);
+    }
+    for (const [time, gain] of [[0.21, 0.5], [0.37, 0.35], [0.62, 0.25]]) data[Math.floor(time * rate) + ch * 37] += gain; // echoes off the stands
+  }
+  return ir;
+}
+
+// Built on first play: a media element can only be routed into Web Audio once, and the context needs a user gesture
+function buildAudioGraph() {
+  if (music.analyser) return;
+  const ctx = listener.context;
+  const source = ctx.createMediaElementSource(media);
+  for (const [x, y, z] of SPEAKERS) {
+    const speaker = new THREE.PositionalAudio(listener);
+    speaker.panner.panningModel = 'HRTF';
+    speaker.setDistanceModel('inverse');
+    speaker.setRefDistance(6);
+    speaker.setRolloffFactor(1.2);
+    const delay = ctx.createDelay(1);
+    speaker.setFilters([delay]);
+    speaker.setNodeSource(source);
+    speaker.position.set(x, y, z);
+    scene.add(speaker);
+    speakers.push({ speaker, delay });
+  }
+  const preDelay = ctx.createDelay(1);
+  preDelay.delayTime.value = 0.08;
+  const reverb = ctx.createConvolver();
+  reverb.buffer = stadiumImpulse(ctx, 4.5);
+  const wet = ctx.createGain();
+  wet.gain.value = 0.7;
+  source.connect(preDelay).connect(reverb).connect(wet).connect(listener.getInput());
+  music.analyser = ctx.createAnalyser();
+  music.analyser.fftSize = 2048;
+  music.analyser.smoothingTimeConstant = 0.5;
+  source.connect(music.analyser);
+}
+
+const _ear = new THREE.Vector3(), _spk = new THREE.Vector3();
+function updateSpeakerDelays() {
+  if (!speakers.length) return;
+  camera.getWorldPosition(_ear);
+  const now = listener.context.currentTime;
+  for (const { speaker, delay } of speakers) {
+    const d = speaker.getWorldPosition(_spk).distanceTo(_ear);
+    delay.delayTime.setTargetAtTime(Math.min(d / 343, 0.95), now, 0.05); // speed of sound
+  }
+}
+
+// ----- Library (IndexedDB) -----
+const libraryDB = new Promise((resolve, reject) => {
+  const req = indexedDB.open('stadium-music', 1);
+  req.onupgradeneeded = () => req.result.createObjectStore('songs', { keyPath: 'id', autoIncrement: true });
+  req.onsuccess = () => resolve(req.result);
+  req.onerror = () => reject(req.error);
+});
+async function songStore(mode, fn) {
+  const db = await libraryDB;
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('songs', mode);
+    const req = fn(tx.objectStore('songs'));
+    tx.oncomplete = () => resolve(req && req.result);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+async function loadLibrary() {
+  try { music.songs = (await songStore('readonly', (s) => s.getAll())) || []; } catch (e) { music.songs = []; }
+  refreshMusicUI();
+}
+async function addSongs(files) {
+  for (const file of files) {
+    const song = { name: file.name.replace(/\.[^.]+$/, ''), type: file.type, blob: file };
+    try { song.id = await songStore('readwrite', (s) => s.add(song)); } catch (e) { song.id = `session-${Math.random()}`; } // too big to store: keep for this visit
+    music.songs.push(song);
+  }
+  refreshMusicUI();
+}
+async function removeSong(song) {
+  if (music.current === song) { media.pause(); media.removeAttribute('src'); media.load(); music.current = null; videoPlane.visible = false; }
+  music.songs = music.songs.filter((s) => s !== song);
+  try { await songStore('readwrite', (s) => s.delete(song.id)); } catch (e) { /* session-only song */ }
+  refreshMusicUI();
+}
+
+// ----- Transport -----
+async function playSong(song) {
+  buildAudioGraph();
+  listener.context.resume();
+  if (music.url) URL.revokeObjectURL(music.url);
+  music.url = URL.createObjectURL(song.blob);
+  music.current = song;
+  media.src = music.url;
+  try { await media.play(); } catch (e) { console.warn('Playback was blocked or failed:', e.message); }
+  refreshMusicUI();
+}
+function togglePause() {
+  if (!music.current) { if (music.songs.length) playSong(filteredSongs()[0] || music.songs[0]); return; }
+  listener.context.resume();
+  if (media.paused) media.play(); else media.pause();
+}
+function seekTo(seconds) {
+  if (music.current && isFinite(media.duration)) media.currentTime = THREE.MathUtils.clamp(seconds, 0, media.duration);
+}
+function skip(seconds) { seekTo(media.currentTime + seconds); }
+media.addEventListener('ended', () => {
+  const i = music.songs.indexOf(music.current);
+  if (i >= 0 && i < music.songs.length - 1) playSong(music.songs[i + 1]); else refreshMusicUI();
+});
+for (const type of ['play', 'pause', 'timeupdate', 'durationchange']) media.addEventListener(type, () => refreshMusicUI(type === 'timeupdate'));
+
+// ----- Video on the main stage screen (sized to the video, in front of the animated screen) -----
+const videoTexture = new THREE.VideoTexture(media);
+videoTexture.colorSpace = THREE.SRGBColorSpace;
+const videoPlane = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: videoTexture, toneMapped: false, fog: false }));
+videoPlane.position.set(0, STAGE.h + 12, STAGE.zc - STAGE.d / 2 + 0.65);
+videoPlane.visible = false;
+scene.add(videoPlane);
+media.addEventListener('loadedmetadata', () => {
+  videoPlane.visible = media.videoWidth > 0;
+  if (!videoPlane.visible) return; // audio-only: the screen keeps its light show
+  const aspect = media.videoWidth / media.videoHeight, w = Math.min(34, 15 * aspect);
+  videoPlane.scale.set(w, w / aspect, 1);
+});
+
+// ----- Mood: loudness + beats -> crowd excitement (0 mellow .. 1 jumping) and a beat clock -----
+const mood = { excite: 0.3, beat: 0, beatPulse: 0, bpm: 120, level: 0, songPeak: 0.02, fluxAvg: 0, onsets: [], lastOnset: -1, playing: false };
+const timeData = new Float32Array(2048), spectrum = new Uint8Array(1024), prevSpectrum = new Uint8Array(1024);
+const smoothstep = (a, b, x) => { const t = THREE.MathUtils.clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+function updateMood(dt, t) {
+  mood.playing = !!music.analyser && !media.paused && !media.ended;
+  let target = 0.3; // no music: an idle, waiting crowd
+  if (mood.playing) {
+    music.analyser.getFloatTimeDomainData(timeData);
+    let sum = 0;
+    for (const v of timeData) sum += v * v;
+    const rms = Math.sqrt(sum / timeData.length);
+    mood.level += (rms - mood.level) * (1 - Math.exp(-dt / 0.8));    // ~1s loudness
+    mood.songPeak = Math.max(mood.level, mood.songPeak * Math.exp(-dt / 60));
+
+    // Onsets (kicks, snares, strums): jumps in the low/mid spectrum
+    music.analyser.getByteFrequencyData(spectrum);
+    let flux = 0;
+    for (let i = 2; i < 300; i++) flux += Math.max(0, spectrum[i] - prevSpectrum[i]);
+    prevSpectrum.set(spectrum);
+    if (flux > mood.fluxAvg * 1.5 && flux > 300 && t - mood.lastOnset > 0.2) {
+      const gap = t - mood.lastOnset;
+      if (gap > 0.33 && gap < 1.0) mood.bpm += (60 / gap - mood.bpm) * 0.15; // follow the tempo (60-180 bpm)
+      mood.beat -= (mood.beat - Math.round(mood.beat)) * 0.3;               // pull the beat clock onto the hit
+      mood.lastOnset = t;
+      mood.onsets.push(t);
+      mood.beatPulse = 1;
+    }
+    mood.fluxAvg += (flux - mood.fluxAvg) * (1 - Math.exp(-dt / 1.5));
+    while (mood.onsets.length && t - mood.onsets[0] > 4) mood.onsets.shift();
+
+    const db = 20 * Math.log10(mood.level + 1e-6);
+    const loud = 0.7 * smoothstep(-32, -12, db) + 0.3 * smoothstep(0.35, 0.9, mood.level / mood.songPeak);
+    const busy = Math.min(mood.onsets.length / 4 / 3, 1); // 3+ hits a second = fully busy
+    target = THREE.MathUtils.clamp(0.65 * loud + 0.35 * busy, 0, 1);
+  }
+  const rate = target > mood.excite ? 1.2 : 0.5; // crowds get excited faster than they calm down
+  mood.excite += (target - mood.excite) * (1 - Math.exp(-dt * rate));
+  mood.beat += dt * mood.bpm / 60;
+  mood.beatPulse *= Math.exp(-dt * 6);
+  crowdUniforms.uExcite.value = mood.excite;
+  crowdUniforms.uBeat.value = mood.beat;
+  updateSpeakerDelays();
+}
+
+// Spectrum levels for the side screens (10 bands, log-spaced), or null when nothing is playing
+function spectrumBands(n) {
+  if (!mood.playing) return null;
+  const bands = [];
+  for (let i = 0; i < n; i++) {
+    const a = Math.floor(2 * Math.pow(400, i / n)), b = Math.max(a + 1, Math.floor(2 * Math.pow(400, (i + 1) / n)));
+    let s = 0;
+    for (let k = a; k < b; k++) s += spectrum[k];
+    bands.push(s / (b - a) / 255);
+  }
+  return bands;
+}
+
+// ----- Page UI: a slide-out panel, toggled with the Music button or the M key -----
+const musicStyle = document.createElement('style');
+musicStyle.textContent = `
+  #music { position: fixed; top: 60px; right: 12px; width: min(340px, calc(100vw - 24px)); max-height: calc(100vh - 80px); overflow: auto;
+    box-sizing: border-box; padding: 12px; border: 1px solid rgba(255,255,255,0.3); border-radius: 8px; background: rgba(10,10,20,0.88);
+    color: #fff; font: 13px sans-serif; z-index: 1000; display: none; }
+  #music .row { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+  #music button, #music .add { padding: 8px 12px; border: 1px solid #fff; border-radius: 4px; background: rgba(255,255,255,0.08); color: #fff; font: inherit; cursor: pointer; }
+  #music input[type=search] { width: 100%; box-sizing: border-box; padding: 8px; border-radius: 4px; border: 1px solid #fff6; background: #0008; color: #fff; font: inherit; }
+  #music .list { margin: 8px 0; max-height: 34vh; overflow: auto; }
+  #music .song { display: flex; align-items: center; gap: 6px; padding: 6px; border-radius: 4px; cursor: pointer; }
+  #music .song:hover { background: rgba(255,255,255,0.1); }
+  #music .song.current { background: rgba(255,61,203,0.35); }
+  #music .song span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #music .song button { padding: 2px 8px; }
+  #music .seek, #music .vol { width: 100%; }
+  #music .empty { opacity: 0.7; padding: 6px; }
+`;
+document.head.appendChild(musicStyle);
+const musicPanel = document.createElement('div');
+musicPanel.id = 'music';
+musicPanel.innerHTML = `
+  <div class="row"><strong>Music</strong><button data-act="close" aria-label="Close music panel">Close</button></div>
+  <div class="row"><label class="add">Add songs<input type="file" accept="audio/*,video/*" multiple hidden></label><span class="hint">Your own audio or video files</span></div>
+  <input type="search" placeholder="Search your songs" aria-label="Search your songs">
+  <div class="list"></div>
+  <div class="now">Nothing playing</div>
+  <input class="seek" type="range" min="0" max="0" step="0.1" value="0" aria-label="Song position">
+  <div class="row"><span class="time">0:00 / 0:00</span></div>
+  <div class="row"><button data-act="back">-10s</button><button data-act="play">Play</button><button data-act="fwd">+10s</button></div>
+  <label>Volume <input class="vol" type="range" min="0" max="1" step="0.01" value="0.8"></label>
+`;
+document.body.appendChild(musicPanel);
+const $ = (sel) => musicPanel.querySelector(sel);
+const fmt = (s) => (isFinite(s) ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '0:00');
+const filteredSongs = () => music.songs.filter((s) => s.name.toLowerCase().includes(music.filter));
+
+$('input[type=file]').addEventListener('change', (e) => { addSongs([...e.target.files]); e.target.value = ''; });
+$('input[type=search]').addEventListener('input', (e) => { music.filter = e.target.value.trim().toLowerCase(); refreshMusicUI(); });
+$('.seek').addEventListener('input', (e) => seekTo(Number(e.target.value)));
+$('.vol').addEventListener('input', (e) => listener.setMasterVolume(Number(e.target.value)));
+listener.setMasterVolume(0.8);
+musicPanel.addEventListener('click', (e) => {
+  const act = e.target.dataset && e.target.dataset.act;
+  if (act === 'close') toggleMusicPanel(false);
+  if (act === 'play') togglePause();
+  if (act === 'back') skip(-10);
+  if (act === 'fwd') skip(10);
+});
+function toggleMusicPanel(show = musicPanel.style.display === 'none' || !musicPanel.style.display) {
+  musicPanel.style.display = show ? 'block' : 'none';
+}
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'KeyM' && !(e.target instanceof HTMLInputElement)) toggleMusicPanel();
+});
+
+function refreshMusicUI(timeOnly = false) {
+  vrPanel.dirty = true;
+  $('.seek').max = isFinite(media.duration) ? media.duration : 0;
+  $('.seek').value = media.currentTime || 0;
+  $('.time').textContent = `${fmt(media.currentTime)} / ${fmt(media.duration)}`;
+  if (timeOnly) return;
+  $('[data-act=play]').textContent = media.paused ? 'Play' : 'Pause';
+  $('.now').textContent = music.current ? `Now playing: ${music.current.name}` : 'Nothing playing';
+  const list = $('.list');
+  list.replaceChildren();
+  const songs = filteredSongs();
+  if (!songs.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = music.songs.length ? 'No songs match your search.' : 'No songs yet. Use Add songs to pick audio or video files.';
+    list.appendChild(empty);
+  }
+  for (const song of songs) {
+    const row = document.createElement('div');
+    row.className = `song${song === music.current ? ' current' : ''}`;
+    const name = document.createElement('span');
+    name.textContent = song.name;
+    const del = document.createElement('button');
+    del.textContent = 'Remove';
+    del.setAttribute('aria-label', `Remove ${song.name}`);
+    del.addEventListener('click', (e) => { e.stopPropagation(); removeSong(song); });
+    row.append(name, del);
+    row.addEventListener('click', () => playSong(song));
+    list.appendChild(row);
+  }
+}
+
+// ----- VR UI: a floating panel, toggled with B or Y, used by pointing a controller and pulling the trigger -----
+const vrPanel = (() => {
+  const W = 1024, H = 800, ROWS = 6;
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.625), new THREE.MeshBasicMaterial({ map: tex, transparent: true, fog: false, toneMapped: false }));
+  mesh.visible = false;
+  scene.add(mesh);
+  const panel = { mesh, dirty: true, page: 0, buttons: [], lastDraw: 0 };
+
+  function button(x, y, w, h, label, action, highlight = false) {
+    ctx.fillStyle = highlight ? 'rgba(255,61,203,0.55)' : 'rgba(255,255,255,0.12)';
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x, y, w, h);
+    ctx.fillStyle = '#fff';
+    ctx.font = '34px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, x + w / 2, y + h / 2, w - 20);
+    panel.buttons.push({ x, y, w, h, action });
+  }
+  panel.draw = () => {
+    panel.buttons = [];
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = 'rgba(10,10,20,0.9)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.font = 'bold 44px sans-serif';
+    ctx.fillText('Music', 40, 64);
+    ctx.font = '28px sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText('B or Y: close', W - 40, 60);
+    ctx.textAlign = 'left';
+    ctx.font = '32px sans-serif';
+    ctx.fillText(music.current ? music.current.name : 'Nothing playing', 40, 120, W - 80);
+    // seek bar
+    const frac = isFinite(media.duration) && media.duration > 0 ? media.currentTime / media.duration : 0;
+    ctx.fillStyle = 'rgba(255,255,255,0.2)';
+    ctx.fillRect(40, 150, W - 80, 30);
+    ctx.fillStyle = '#ff3dcb';
+    ctx.fillRect(40, 150, (W - 80) * frac, 30);
+    panel.buttons.push({ x: 40, y: 140, w: W - 80, h: 50, action: (u) => seekTo(u * media.duration) });
+    ctx.fillStyle = '#fff';
+    ctx.font = '28px sans-serif';
+    ctx.fillText(`${fmt(media.currentTime)} / ${fmt(media.duration)}`, 40, 222);
+    // transport
+    button(260, 240, 150, 70, '-10s', () => skip(-10));
+    button(437, 240, 150, 70, media.paused ? 'Play' : 'Pause', togglePause, !media.paused);
+    button(614, 240, 150, 70, '+10s', () => skip(10));
+    // song list
+    const songs = music.songs, pages = Math.max(1, Math.ceil(songs.length / ROWS));
+    panel.page = Math.min(panel.page, pages - 1);
+    if (!songs.length) {
+      ctx.fillStyle = '#fff';
+      ctx.font = '30px sans-serif';
+      ctx.fillText('No songs yet. Add them with the Music button', 40, 390);
+      ctx.fillText('on the page before entering VR.', 40, 432);
+    }
+    songs.slice(panel.page * ROWS, panel.page * ROWS + ROWS).forEach((song, i) => {
+      button(40, 336 + i * 64, W - 80, 56, song.name, () => playSong(song), song === music.current);
+    });
+    if (pages > 1) {
+      button(40, 730, 220, 56, 'Prev page', () => { panel.page = (panel.page - 1 + pages) % pages; });
+      ctx.fillStyle = '#fff';
+      ctx.font = '28px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`Page ${panel.page + 1} of ${pages}`, W / 2, 768);
+      button(W - 260, 730, 220, 56, 'Next page', () => { panel.page = (panel.page + 1) % pages; });
+    }
+    tex.needsUpdate = true;
+    panel.dirty = false;
+  };
+  // uv from a raycast hit -> the button under it
+  panel.press = (uv) => {
+    const px = uv.x * W, py = (1 - uv.y) * H;
+    const hit = panel.buttons.find((b) => px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h);
+    if (hit) hit.action((px - hit.x) / hit.w);
+    panel.dirty = true;
+  };
+  panel.toggle = () => {
+    mesh.visible = !mesh.visible;
+    if (!mesh.visible) return;
+    // open it in front of you, a little below eye level, facing you
+    const heading = readHead();
+    mesh.position.set(_head.x + Math.sin(heading) * 0.9, _head.y - 0.15, _head.z + Math.cos(heading) * 0.9);
+    mesh.lookAt(_head);
+    panel.dirty = true;
+  };
+  panel.update = (t) => {
+    if (mesh.visible && (panel.dirty || t - panel.lastDraw > 0.25)) { panel.draw(); panel.lastDraw = t; }
+  };
+  return panel;
+})();
+
+loadLibrary();
 
 // ---------- Phone fallback (gyro look-around + optional Cardboard split screen) ----------
 // For devices without WebXR VR (e.g. phones in Safari or the Mozilla WebXR Viewer). Starts on stage, like VR.
@@ -1005,7 +1425,7 @@ function lookBy(dx, dy, sensitivity) {
 
 // Keyboard
 window.addEventListener('keydown', (e) => {
-  if (!play.active) return;
+  if (!play.active || e.target instanceof HTMLInputElement) return; // typing in the music search isn't walking
   play.keys.add(e.code);
   if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
 });
@@ -1078,13 +1498,13 @@ Object.assign(hint.style, {
 document.body.appendChild(hint);
 
 // ----- VR play: the headset drives the body. Left stick moves, right stick snap-turns, A/X toggles play. -----
-const vr = { alignFrames: 0, turnReady: true, toggleHeld: false, startedPlay: false };
+const vr = { alignFrames: 0, turnReady: true, toggleHeld: false, menuHeld: false, startedPlay: false };
 let drawVRSign = () => {}; // set up with the in-headset sign below
 const _head = new THREE.Vector3(), _headQuat = new THREE.Quaternion(), _fwd = new THREE.Vector3(), _off = new THREE.Vector3();
 const _vrEuler = new THREE.Euler(), _yAxis = new THREE.Vector3(0, 1, 0);
 
 function readVRInput() {
-  const input = { moveX: 0, moveY: 0, turn: 0, toggle: false };
+  const input = { moveX: 0, moveY: 0, turn: 0, toggle: false, menu: false };
   const session = renderer.xr.getSession();
   if (!session) return input;
   for (const source of session.inputSources) {
@@ -1095,6 +1515,7 @@ function readVRInput() {
     if (source.handedness === 'left') { input.moveX = x; input.moveY = -y; }
     if (source.handedness === 'right') input.turn = x;
     if (gp.buttons[4] && gp.buttons[4].pressed) input.toggle = true; // A (right) or X (left)
+    if (gp.buttons[5] && gp.buttons[5].pressed) input.menu = true;   // B (right) or Y (left)
   }
   return input;
 }
@@ -1197,7 +1618,7 @@ function stopPlay() {
   refreshPhoneUI();
 }
 
-window.__game = { play, human, rig, camera, renderer }; // debug/test hook
+window.__game = { play, human, rig, camera, renderer, mood, music, media, vrPanel }; // debug/test hook
 
 const phoneUI = document.createElement('div');
 Object.assign(phoneUI.style, { position: 'fixed', top: '12px', left: '12px', display: 'flex', gap: '8px', zIndex: '999' });
@@ -1213,6 +1634,7 @@ const playBtn = phoneButton('Play as blue hair', startPlay);
 const lookBtn = phoneButton('Look around (phone)', startPhone);
 const cardboardBtn = phoneButton('Cardboard', () => setStereo(!phone.stereo));
 const exitBtn = phoneButton('Exit', () => { stopPhone(); stopPlay(); });
+phoneButton('Music', () => toggleMusicPanel());
 function refreshPhoneUI() {
   const idle = !phone.active && !play.active;
   playBtn.style.display = idle ? '' : 'none';
@@ -1256,7 +1678,7 @@ const vrSign = (() => {
     ctx.font = 'bold 64px sans-serif';
     ctx.fillText(playing ? 'Press A or X to spectate' : 'Press A or X to play as blue hair', 512, 100);
     ctx.font = '44px sans-serif';
-    ctx.fillText('Left stick: move   ·   Right stick: turn', 512, 190);
+    ctx.fillText('Left stick: move  ·  Right stick: turn  ·  B or Y: music', 512, 190);
     tex.needsUpdate = true;
   };
   drawVRSign(false);
@@ -1278,19 +1700,24 @@ window.addEventListener('resize', () => {
 
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
-  const dt = Math.min(clock.getDelta(), 0.1);
+  const rawDt = clock.getDelta();
+  const dt = Math.min(rawDt, 0.1);
   const t = clock.elapsedTime;
+  updateMood(Math.min(rawDt, 0.5), t);
   // Subtle idle sway
   for (const [person, phase] of [[human, 0], [woman, 1.5]]) {
     if (play.active && person === human) continue; // driven by the walk cycle
     person.userData.armL.rotation.x = Math.sin(t * 1.2 + phase) * 0.05;
     person.userData.armR.rotation.x = -Math.sin(t * 1.2 + phase) * 0.05;
   }
-  updateVenue(t);
+  updateVenue(t, dt);
+  vrPanel.update(t);
   if (renderer.xr.isPresenting) {
     const input = readVRInput();
     if (input.toggle && !vr.toggleHeld) (play.active ? stopPlay : startPlay)();
     vr.toggleHeld = input.toggle;
+    if (input.menu && !vr.menuHeld) vrPanel.toggle();
+    vr.menuHeld = input.menu;
     if (play.active) updateVRPlay(dt, t, input);
   } else if (play.active) {
     updatePlay(dt, t);

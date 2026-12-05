@@ -84,3 +84,54 @@ test('Quest 3: VR starts as him; A/X toggles spectating; left stick walks, right
   expect((await state(page)).rig.z).toBeCloseTo(-52.8, 1);
   expect(errors).toEqual([]);
 });
+
+test('Quest 3: B opens the music panel in front of you; pointing at a song and pulling the trigger plays it', async ({ page }) => {
+  test.setTimeout(180000);
+  const { makeSong } = require('./song');
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+
+  await page.goto('/');
+  await page.locator('#music input[type=file]').setInputFiles({ name: 'Test Song.wav', mimeType: 'audio/wav', buffer: makeSong() });
+  await page.getByRole('button', { name: 'ENTER VR' }).click();
+  await headInBody(page);
+
+  // B: the panel opens about 0.9m in front of the headset, facing it
+  await page.evaluate(() => __xrDevice.controllers.right.updateButtonValue('b-button', 1));
+  await page.waitForTimeout(400);
+  await page.evaluate(() => __xrDevice.controllers.right.updateButtonValue('b-button', 0));
+  await expect.poll(() => page.evaluate(() => __game.vrPanel.mesh.visible)).toBe(true);
+  const distance = await page.evaluate(() => {
+    const { rig, camera, vrPanel } = __game;
+    rig.updateMatrixWorld();
+    return camera.position.clone().applyMatrix4(rig.matrixWorld).distanceTo(vrPanel.mesh.position);
+  });
+  expect(distance).toBeGreaterThan(0.7);
+  expect(distance).toBeLessThan(1.1);
+
+  // Aim the right controller from the headset at the first song row, then pull the trigger
+  await page.evaluate(() => {
+    const { rig, camera, vrPanel } = __game;
+    const THREE_V = camera.position.constructor, THREE_Q = camera.quaternion.constructor;
+    vrPanel.draw();
+    const row = vrPanel.buttons.find((b) => b.y === 336);                 // first song in the list
+    const u = (row.x + row.w / 2) / 1024, v = 1 - (row.y + row.h / 2) / 800;
+    const target = vrPanel.mesh.localToWorld(new THREE_V((u - 0.5) * 0.8, (v - 0.5) * 0.625, 0));
+    rig.updateMatrixWorld();
+    const local = rig.worldToLocal(target.clone());
+    const from = camera.position.clone();
+    const dir = local.sub(from).normalize();
+    const q = new THREE_Q().setFromUnitVectors(new THREE_V(0, 0, -1), dir);
+    const c = __xrDevice.controllers.right;
+    c.position.set(from.x, from.y, from.z);
+    c.quaternion.set(q.x, q.y, q.z, q.w);
+  });
+  await page.waitForTimeout(600);
+  await page.evaluate(() => __xrDevice.controllers.right.updateButtonValue('trigger', 1));
+  await page.waitForTimeout(400);
+  await page.evaluate(() => __xrDevice.controllers.right.updateButtonValue('trigger', 0));
+  await expect.poll(() => page.evaluate(() => __game.music.current && __game.music.current.name), { timeout: 15000 }).toBe('Test Song');
+  await expect.poll(() => page.evaluate(() => __game.media.currentTime), { timeout: 20000 }).toBeGreaterThan(0.5);
+  expect(errors).toEqual([]);
+});

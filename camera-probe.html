@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Camera Probe</title>
+  <style>
+    body { margin: 0; padding: 16px; background: #111; color: #eee; font: 16px sans-serif; }
+    h1 { font-size: 20px; }
+    button { margin: 6px 6px 6px 0; padding: 12px 18px; font: inherit; border: 1px solid #fff; border-radius: 6px; background: #222; color: #fff; cursor: pointer; }
+    pre { white-space: pre-wrap; background: #000; padding: 12px; border-radius: 6px; min-height: 120px; }
+    video { max-width: 100%; border: 1px solid #444; margin-top: 8px; }
+  </style>
+  <script type="importmap">
+    { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+  </script>
+</head>
+<body>
+<h1>Guitar view: Quest camera test</h1>
+<p>Checks whether Quest Browser lets a web page read your passthrough camera images, which recognizing your guitar needs.
+  Run the steps in order on the headset, then copy the results back to Claude.</p>
+<button id="allow">1. Allow camera</button>
+<button id="ar">2. Start AR test</button>
+<button id="copy">Copy results</button>
+<pre id="log">Results will appear here.</pre>
+<video id="preview" playsinline muted autoplay></video>
+<script type="module">
+import * as THREE from 'three';
+
+const logEl = document.getElementById('log');
+const results = [];
+const log = (line) => { results.push(line); logEl.textContent = results.join('\n'); };
+const video = document.getElementById('preview');
+let stream = null;
+
+log(`Browser: ${navigator.userAgent}`);
+log(`WebXR: ${'xr' in navigator ? 'yes' : 'no'}`);
+
+// Grab one frame through a canvas: proves the page can read the actual pixels
+function readPixels() {
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 48;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  try {
+    ctx.drawImage(video, 0, 0, 64, 48);
+    const px = ctx.getImageData(0, 0, 64, 48).data;
+    let sum = 0;
+    for (let i = 0; i < px.length; i += 4) sum += px[i] + px[i + 1] + px[i + 2];
+    return `readable, average brightness ${(sum / (px.length / 4) / 3).toFixed(0)} / 255`;
+  } catch (e) {
+    return `NOT readable (${e.name}: ${e.message})`;
+  }
+}
+
+// Frames per second actually delivered by the camera
+function measureFps(seconds = 2) {
+  return new Promise((resolve) => {
+    if (!video.requestVideoFrameCallback) { resolve('unknown (no requestVideoFrameCallback)'); return; }
+    let frames = 0;
+    const start = performance.now();
+    const tick = () => {
+      frames++;
+      if (performance.now() - start < seconds * 1000) video.requestVideoFrameCallback(tick);
+      else resolve((frames / seconds).toFixed(1));
+    };
+    video.requestVideoFrameCallback(tick);
+  });
+}
+
+document.getElementById('allow').addEventListener('click', async () => {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 960 } } });
+  } catch (e) {
+    log(`Camera: FAILED (${e.name}: ${e.message})`);
+    return;
+  }
+  const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+  log(`Cameras found: ${devices.length}`);
+  devices.forEach((d, i) => log(`  ${i + 1}. ${d.label || '(no label)'}`));
+  const settings = stream.getVideoTracks()[0].getSettings();
+  log(`Using: ${stream.getVideoTracks()[0].label} at ${settings.width}x${settings.height}, ${settings.frameRate || '?'} fps requested`);
+  video.srcObject = stream;
+  await video.play();
+  log(`Camera fps (page): ${await measureFps()}`);
+  log(`Pixels (page): ${readPixels()}`);
+});
+
+document.getElementById('ar').addEventListener('click', async () => {
+  if (!navigator.xr) { log('AR: no WebXR'); return; }
+  const arOk = await navigator.xr.isSessionSupported('immersive-ar').catch(() => false);
+  log(`immersive-ar supported: ${arOk}`);
+  if (!arOk) return;
+  let session;
+  try {
+    session = await navigator.xr.requestSession('immersive-ar', {
+      optionalFeatures: ['depth-sensing', 'local-floor'],
+      depthSensing: { usagePreference: ['gpu-optimized', 'cpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] },
+    });
+  } catch (e) {
+    log(`AR session: FAILED (${e.name}: ${e.message})`);
+    return;
+  }
+  log(`AR session: started. Features: ${(session.enabledFeatures || []).join(', ') || '(not reported)'}`);
+  log(`Depth sensing: ${session.depthUsage ? `${session.depthUsage} / ${session.depthDataFormat}` : 'not available'}`);
+
+  // In AR: show the camera feed on a panel 1m ahead, so you can see whether it's live and how it lines up with passthrough
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.xr.enabled = true;
+  document.body.appendChild(renderer.domElement);
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera();
+  if (stream) {
+    const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.64, 0.48), new THREE.MeshBasicMaterial({ map: new THREE.VideoTexture(video) }));
+    panel.position.set(0, 1.4, -1);
+    scene.add(panel);
+  }
+  await renderer.xr.setSession(session);
+  renderer.setAnimationLoop(() => renderer.render(scene, camera));
+
+  if (stream) {
+    await new Promise((r) => setTimeout(r, 1500));
+    log(`Camera fps (inside AR): ${await measureFps(3)}`);
+    log(`Pixels (inside AR): ${readPixels()}`);
+  } else {
+    log('Camera not allowed before AR (step 1), so camera-in-AR was not tested');
+  }
+  log('Exit AR with the Meta button when you have looked at the camera panel.');
+  session.addEventListener('end', () => {
+    renderer.setAnimationLoop(null);
+    renderer.domElement.remove();
+    log('AR session ended.');
+  });
+});
+
+document.getElementById('copy').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(results.join('\n')); log('(Copied to clipboard)'); } catch (e) { log('(Copy failed; select the text and copy it manually)'); }
+});
+</script>
+</body>
+</html>
