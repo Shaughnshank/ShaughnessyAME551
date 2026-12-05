@@ -900,8 +900,14 @@ for (let i = 0; i < 2; i++) {
   controller.addEventListener('selectstart', onSelectStart);
   rig.add(controller);
 
+  // Controller models only for real controllers: three's model factory also tries to load one for a tracked hand
+  // (when you put the controllers down to play), which fails. So it listens to a relay that skips hand events.
   const grip = renderer.xr.getControllerGrip(i);
-  grip.add(modelFactory.createControllerModel(grip));
+  const modelRelay = new THREE.Group();
+  modelRelay.add(modelFactory.createControllerModel(modelRelay));
+  grip.add(modelRelay);
+  grip.addEventListener('connected', (e) => { if (!e.data.hand) modelRelay.dispatchEvent({ type: 'connected', data: e.data }); });
+  grip.addEventListener('disconnected', (e) => { if (!(e.data && e.data.hand)) modelRelay.dispatchEvent({ type: 'disconnected', data: e.data }); });
   rig.add(grip);
 }
 
@@ -1330,7 +1336,7 @@ const vrPanel = (() => {
     button(260, 240, 150, 70, '-10s', () => skip(-10));
     button(437, 240, 150, 70, media.paused ? 'Play' : 'Pause', togglePause, !media.paused);
     button(614, 240, 150, 70, '+10s', () => skip(10));
-    button(40, 240, 200, 70, !guitarView.available ? 'Guitar: n/a' : guitarView.enabled ? 'Guitar: on' : 'Guitar: off',
+    button(40, 240, 200, 70, !guitarView.available ? 'Guitar: n/a' : !guitarView.enabled ? 'Guitar: off' : guitarView.hands.valid ? 'Guitar: hands' : 'Guitar: on',
       () => { guitarView.enabled = !guitarView.enabled; }, guitarView.enabled && guitarView.available);
     button(784, 240, 200, 70, guitarView.showArea ? 'Area: shown' : 'Show area', () => { guitarView.showArea = !guitarView.showArea; }, guitarView.showArea);
     // guitar view fit: hold the guitar where you play it, turn on Show area, and adjust until only the guitar is pink
@@ -1397,10 +1403,13 @@ const vrPanel = (() => {
 loadLibrary();
 
 // ---------- Guitar view: see your real guitar through a depth-based cutout ----------
-// On headsets with passthrough (Quest 3) the session is immersive-ar with depth sensing. After the stadium is drawn,
-// a full-screen pass reads the real-world depth for every pixel and, where the real surface lies inside a box in front
-// of your body (where a guitar sits: below your eyes, within arm's reach), makes the pixel transparent so passthrough
-// shows through. Only real things inside that box show: your guitar and hands, maybe a little of your legs.
+// On headsets with passthrough (Quest 3) the session is immersive-ar with depth sensing. After the stadium is drawn:
+//  1. Mask pass (at 1/3 resolution): for every pixel, read the real-world depth, rebuild the 3D point, and decide how
+//     much it belongs to the guitar. With hand tracking, "the guitar" is a guitar-shaped volume along the line between
+//     your two hands; otherwise it's a fixed box in front of your body. The mask is blended with the previous frames so
+//     the outline doesn't shimmer as the depth readings jitter.
+//  2. Composite pass: fade the stadium out where the mask is (soft edges, a faint dark rim around it), so passthrough
+//     shows your real guitar there.
 // Quest's gpu-optimized depth is a texture array with one layer per eye, aligned to each eye's view, holding window
 // depth for its own near/far planes (the same assumption three.js's built-in depth sensing makes in later releases).
 const guitarView = {
@@ -1410,9 +1419,16 @@ const guitarView = {
   // the box, in meters relative to your eyes: forward, below, and to either side (a guitar neck reaches ~0.7m sideways).
   // Reach and height are adjustable in VR (music panel) and remembered on the headset.
   box: { forward: [0.05, 0.4], down: [0.05, 0.75], side: 0.75 },
-  // grow the cutout this far (meters, at guitar distance) around everything in the box: Quest's depth is coarse and
-  // blurs at edges, which would otherwise clip the neck, headstock and the rim of the body
+  // grow the cutout this far (meters, at guitar distance) around what it catches, fading out: Quest's depth is coarse
+  // and blurs at edges, which would otherwise clip the neck, headstock and the rim of the body
   expand: 0.015,
+  // per-frame blend toward the new mask: higher = snappier, lower = steadier (it grows faster than it shrinks)
+  smoothing: { rise: 0.6, fall: 0.35 },
+  rim: 0.45,         // how dark the soft shadow around the cutout is (0 = none)
+  // Hand tracking: positions (world) of the strumming and fretting hands, smoothed; valid while both are tracked
+  hands: { valid: false, strum: new THREE.Vector3(), fret: new THREE.Vector3(), lastSeen: -1 },
+  // the guitar volume built from the hands, along the body-to-headstock axis through both hands (meters)
+  guitarShape: { bodyBack: 0.3, headstock: 0.75, bodyFront: 0.12, bodyRadius: 0.22, neckRadius: 0.1 },
 };
 try {
   const saved = JSON.parse(localStorage.getItem('guitarFit'));
@@ -1429,10 +1445,17 @@ function setGuitarFit(dDown, dReach) {
   b.down = [round(b.down[0] + shift), round(b.down[1] + shift)];
   try { localStorage.setItem('guitarFit', JSON.stringify({ reach: b.forward[1], down: b.down })); } catch (e) { /* not saved */ }
 }
+
 const depthArrayTexture = new THREE.Texture(); // wraps the runtime's WebGL texture; never uploaded by three
-const cutoutUniforms = {
+const maskTargets = [0, 1].map(() => new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false }));
+let maskCurrent = 0;
+const fullScreenVertex = 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }'; // covers the viewport
+
+const maskUniforms = {
   depthTex: { value: depthArrayTexture },
-  eyeSize: { value: new THREE.Vector2(1, 1) },
+  prevMask: { value: null },
+  maskSize: { value: new THREE.Vector2(1, 1) },  // mask render target, in pixels
+  eyeFraction: { value: 0.5 },                    // where the right eye starts across the frame (1 = single view)
   depthNear: { value: 0.1 },
   depthFar: { value: 1000 },
   projInv: { value: [new THREE.Matrix4(), new THREE.Matrix4()] },
@@ -1441,70 +1464,160 @@ const cutoutUniforms = {
   headFwd: { value: new THREE.Vector2(0, 1) },
   box: { value: new THREE.Vector4() },
   halfWidth: { value: 0.75 },
-  showArea: { value: 0 },
   expand: { value: 0.015 },
+  rise: { value: 0.6 },
+  fall: { value: 0.35 },
+  handMode: { value: 0 },
+  segA: { value: new THREE.Vector3() },
+  segB: { value: new THREE.Vector3() },
+  bodyEnd: { value: 0.42 },
+  bodyRadius: { value: 0.22 },
+  neckRadius: { value: 0.1 },
 };
-const cutoutMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
-  uniforms: cutoutUniforms, // (three compiles this as GLSL ES 3.0 on WebGL2, so texture() and sampler2DArray work)
+const maskMaterial = new THREE.ShaderMaterial({
+  uniforms: maskUniforms, // (three compiles this as GLSL ES 3.0 on WebGL2, so texture() and sampler2DArray work)
   depthTest: false,
   depthWrite: false,
-  blending: THREE.NoBlending, // write (0,0,0,0) straight into the framebuffer: transparent = passthrough
-  vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }', // covers each eye's viewport
+  blending: THREE.NoBlending,
+  vertexShader: fullScreenVertex,
   fragmentShader: `
     precision highp sampler2DArray;
     uniform sampler2DArray depthTex;
-    uniform vec2 eyeSize;
+    uniform sampler2D prevMask;
+    uniform vec2 maskSize;
+    uniform float eyeFraction;
     uniform float depthNear, depthFar;
     uniform mat4 projInv[2], camWorld[2];
     uniform vec3 headPos;
     uniform vec2 headFwd;
     uniform vec4 box;        // forward min/max, down min/max
-    uniform float halfWidth;
-    uniform float showArea;
-    uniform float expand;
-    // Is the real surface seen at this uv inside the guitar box?
-    bool inBox(vec2 uv, int eye) {
+    uniform float halfWidth, expand, rise, fall;
+    uniform float handMode;
+    uniform vec3 segA, segB; // guitar axis: bottom of the body -> tip of the headstock
+    uniform float bodyEnd, bodyRadius, neckRadius;
+
+    // The real surface seen at this uv, in world space (false where there's no depth reading)
+    bool surfacePoint(vec2 uv, int eye, out vec3 world) {
       float d = texture(depthTex, vec3(uv, float(eye))).r;
-      if (d <= 0.0 || d >= 1.0) return false;                // no reading here
+      if (d <= 0.0 || d >= 1.0) return false;
       // window depth -> distance along the view axis
       float z = depthFar > 1e5 ? depthNear / (1.0 - d)
         : 2.0 * depthNear * depthFar / ((depthFar + depthNear) - (2.0 * d - 1.0) * (depthFar - depthNear));
       vec4 p = projInv[eye] * vec4(uv * 2.0 - 1.0, -1.0, 1.0);
       vec3 view = p.xyz / p.w;
       view *= z / -view.z;
-      vec3 rel = (camWorld[eye] * vec4(view, 1.0)).xyz - headPos;
+      world = (camWorld[eye] * vec4(view, 1.0)).xyz;
+      return true;
+    }
+    bool inBox(vec3 w) {
+      vec3 rel = w - headPos;
       float fwd = dot(rel.xz, headFwd);
       float side = dot(rel.xz, vec2(headFwd.y, -headFwd.x));
       float down = -rel.y;
       return fwd >= box.x && fwd <= box.y && down >= box.z && down <= box.w && abs(side) <= halfWidth;
     }
+    // Guitar-shaped volume around the axis through your hands: a fat body section, then a thin neck
+    bool inGuitar(vec3 w) {
+      vec3 ab = segB - segA;
+      float len = length(ab);
+      float t = clamp(dot(w - segA, ab / len), 0.0, len);
+      return distance(w, segA + ab / len * t) <= (t < bodyEnd ? bodyRadius : neckRadius);
+    }
+    bool inRegion(vec2 uv, int eye) {
+      vec3 w;
+      if (!surfacePoint(uv, eye, w)) return false;
+      return handMode > 0.5 ? inGuitar(w) : inBox(w);
+    }
     void main() {
-      int eye = gl_FragCoord.x >= eyeSize.x ? 1 : 0;        // eyes are side by side in the framebuffer
-      vec2 uv = vec2(gl_FragCoord.x / eyeSize.x - float(eye), gl_FragCoord.y / eyeSize.y);
-      bool hit = inBox(uv, eye);
-      if (!hit && expand > 0.0) {
-        // grow the cutout: also cut pixels within ~expand meters (on screen, at guitar distance) of an in-box pixel
-        vec2 r = expand / 0.45 * 0.5 / vec2(projInv[eye][0][0], projInv[eye][1][1]);
-        for (int i = 0; i < 8 && !hit; i++) {
-          float a = float(i) * 0.7853982;
-          hit = inBox(uv + r * vec2(cos(a), sin(a)), eye) || inBox(uv + 0.5 * r * vec2(cos(a), sin(a)), eye);
+      vec2 f = gl_FragCoord.xy / maskSize;             // 0..1 across the whole (side-by-side) frame
+      int eye = f.x >= eyeFraction ? 1 : 0;
+      vec2 uv = vec2((f.x - float(eye) * eyeFraction) / eyeFraction, f.y);
+      float target = 1.0;
+      if (!inRegion(uv, eye)) {
+        // soft growth: the share of nearby samples (~expand meters away, at guitar distance) that are in the region
+        target = 0.0;
+        if (expand > 0.0) {
+          vec2 r = expand / 0.45 * 0.5 / vec2(projInv[eye][0][0], projInv[eye][1][1]);
+          float hits = 0.0;
+          for (int i = 0; i < 8; i++) {
+            vec2 o = vec2(cos(float(i) * 0.7853982), sin(float(i) * 0.7853982));
+            hits += (inRegion(uv + r * o, eye) ? 1.0 : 0.0) + (inRegion(uv + 0.5 * r * o, eye) ? 1.0 : 0.0);
+          }
+          target = smoothstep(0.0, 0.35, hits / 16.0);
         }
       }
-      if (!hit) discard;
-      gl_FragColor = showArea > 0.5 ? vec4(1.0, 0.24, 0.8, 1.0) : vec4(0.0);
+      float prev = texture(prevMask, f).r;
+      gl_FragColor = vec4(mix(prev, target, target > prev ? rise : fall), 0.0, 0.0, 1.0);
     }`,
-}));
-cutoutMesh.frustumCulled = false;
-const cutoutScene = new THREE.Scene();
-cutoutScene.add(cutoutMesh);
+});
 
-// Grab this frame's depth texture (call before rendering)
-function updateGuitarDepth() {
+const compositeUniforms = {
+  mask: { value: null },
+  frameSize: { value: new THREE.Vector2(1, 1) }, // the frame being drawn into, in pixels
+  rim: { value: 0.45 },
+};
+const compositeFragment = (output) => `
+    uniform sampler2D mask;
+    uniform vec2 frameSize;
+    uniform float rim;
+    void main() {
+      vec2 f = gl_FragCoord.xy / frameSize;
+      float m = texture(mask, f).r;
+      // a faint shadow just outside the cutout: the strongest mask value a little way off, minus this pixel's
+      float near = 0.0;
+      for (int i = 0; i < 6; i++) {
+        float a = float(i) * 1.0471976;
+        near = max(near, texture(mask, f + vec2(cos(a), sin(a)) * 0.012).r);
+      }
+      float shade = clamp(near - m, 0.0, 1.0) * rim;
+      if (m < 0.002 && shade < 0.002) discard;
+      ${output}
+    }`;
+const compositeMaterials = {
+  // Fade the stadium out: color *= (1 - m) * (1 - shade), alpha *= (1 - m). Transparent = passthrough.
+  seeThrough: new THREE.ShaderMaterial({
+    uniforms: compositeUniforms,
+    depthTest: false,
+    depthWrite: false,
+    transparent: true,
+    blending: THREE.CustomBlending,
+    blendEquation: THREE.AddEquation,
+    blendSrc: THREE.ZeroFactor,
+    blendDst: THREE.OneMinusSrcColorFactor,
+    blendSrcAlpha: THREE.ZeroFactor,
+    blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+    vertexShader: fullScreenVertex,
+    fragmentShader: compositeFragment('gl_FragColor = vec4(vec3(1.0 - (1.0 - m) * (1.0 - shade)), m);'),
+  }),
+  // "Show area": tint the cutout pink instead
+  showArea: new THREE.ShaderMaterial({
+    uniforms: compositeUniforms,
+    depthTest: false,
+    depthWrite: false,
+    transparent: true,
+    vertexShader: fullScreenVertex,
+    fragmentShader: compositeFragment('gl_FragColor = vec4(1.0, 0.24, 0.8, m);'),
+  }),
+};
+const quad = new THREE.PlaneGeometry(2, 2);
+const maskScene = new THREE.Scene(), compositeScene = new THREE.Scene();
+const maskMesh = new THREE.Mesh(quad, maskMaterial), compositeMesh = new THREE.Mesh(quad, compositeMaterials.seeThrough);
+maskMesh.frustumCulled = compositeMesh.frustumCulled = false;
+maskScene.add(maskMesh);
+compositeScene.add(compositeMesh);
+const maskCamera = new THREE.Camera(); // unused by the full-screen shaders, but render() needs one
+
+// Grab this frame's depth texture and hand positions (call before rendering)
+const _jointPos = new THREE.Vector3(), _handA = new THREE.Vector3(), _handB = new THREE.Vector3();
+function updateGuitarDepth(dt, t) {
   guitarView.available = false;
   if (!renderer.xr.isPresenting) return;
   const session = renderer.xr.getSession(), frame = renderer.xr.getFrame(), binding = renderer.xr.getBinding();
-  if (!session || session.depthUsage !== 'gpu-optimized' || !frame || !binding || !binding.getDepthInformation) return;
-  const pose = frame.getViewerPose(renderer.xr.getReferenceSpace());
+  if (!session || !frame) return;
+  const refSpace = renderer.xr.getReferenceSpace();
+  updateGuitarHands(session, frame, refSpace, dt, t);
+  if (session.depthUsage !== 'gpu-optimized' || !binding || !binding.getDepthInformation) return;
+  const pose = frame.getViewerPose(refSpace);
   if (!pose) return;
   let info;
   try { info = binding.getDepthInformation(pose.views[0]); } catch (e) { return; }
@@ -1512,43 +1625,110 @@ function updateGuitarDepth() {
   const isArray = info.textureType ? info.textureType === 'texture-array' : session.depthDataFormat === 'unsigned-short';
   if (!isArray) return; // other depth layouts (e.g. single float textures) aren't handled yet
   renderer.properties.get(depthArrayTexture).__webglTexture = info.texture;
-  cutoutUniforms.depthNear.value = info.depthNear > 0 ? info.depthNear : 0.1;
-  cutoutUniforms.depthFar.value = info.depthFar > 0 && isFinite(info.depthFar) ? info.depthFar : 1e6;
+  maskUniforms.depthNear.value = info.depthNear > 0 ? info.depthNear : 0.1;
+  maskUniforms.depthFar.value = info.depthFar > 0 && isFinite(info.depthFar) ? info.depthFar : 1e6;
   guitarView.available = true;
 }
 
-// Draw the cutout over the finished frame. cameras: the per-eye cameras that just rendered (XR: left, right)
-const _gHead = new THREE.Vector3(), _gFwd = new THREE.Vector3();
-function renderGuitarCutout(cameras, eyeWidth, eyeHeight) {
-  cutoutUniforms.eyeSize.value.set(eyeWidth, eyeHeight);
+// Tracked hands -> strumming hand (nearer your body's center line) and fretting hand (out along the neck)
+function updateGuitarHands(session, frame, refSpace, dt, t) {
+  const hands = guitarView.hands, found = [];
+  if (frame.getJointPose) {
+    rig.updateMatrixWorld();
+    for (const source of session.inputSources) {
+      if (!source.hand) continue;
+      let n = 0;
+      const sum = found.length ? _handB.set(0, 0, 0) : _handA.set(0, 0, 0);
+      for (const name of ['wrist', 'middle-finger-phalanx-proximal']) {
+        const joint = source.hand.get(name), pose = joint && frame.getJointPose(joint, refSpace);
+        if (pose) { sum.add(_jointPos.copy(pose.transform.position).applyMatrix4(rig.matrixWorld)); n++; }
+      }
+      if (n === 2) found.push(sum.multiplyScalar(0.5));
+    }
+  }
+  if (found.length === 2) {
+    camera.getWorldPosition(_gHead);
+    camera.getWorldDirection(_gFwd);
+    const side = (p) => Math.abs((p.x - _gHead.x) * _gFwd.z - (p.z - _gHead.z) * _gFwd.x) / Math.hypot(_gFwd.x, _gFwd.z);
+    const [strum, fret] = side(found[0]) <= side(found[1]) ? found : [found[1], found[0]];
+    const k = hands.valid ? 1 - Math.exp(-dt * 20) : 1; // smooth out tracking jitter
+    hands.strum.lerp(strum, k);
+    hands.fret.lerp(fret, k);
+    hands.valid = true;
+    hands.lastSeen = t;
+  } else if (t - hands.lastSeen > 0.5) {
+    hands.valid = false; // lost the hands for a moment: fall back to the box
+  }
+}
+
+// Draw the cutout over the finished frame. cameras: the per-eye cameras that just rendered (XR: left, right).
+// eyeWidth / frameWidth / frameHeight are in drawing-buffer pixels.
+const _gHead = new THREE.Vector3(), _gFwd = new THREE.Vector3(), _axis = new THREE.Vector3();
+function renderGuitarCutout(cameras, eyeWidth, frameWidth, frameHeight) {
+  // where we are and which way the body faces (where you look, ignoring tilt)
   cameras.forEach((cam, i) => {
-    cutoutUniforms.projInv.value[i].copy(cam.projectionMatrixInverse);
-    cutoutUniforms.camWorld.value[i].copy(cam.matrixWorld);
+    maskUniforms.projInv.value[i].copy(cam.projectionMatrixInverse);
+    maskUniforms.camWorld.value[i].copy(cam.matrixWorld);
   });
   if (cameras.length === 1) { // single view (tests): both slots the same
-    cutoutUniforms.projInv.value[1].copy(cutoutUniforms.projInv.value[0]);
-    cutoutUniforms.camWorld.value[1].copy(cutoutUniforms.camWorld.value[0]);
+    maskUniforms.projInv.value[1].copy(maskUniforms.projInv.value[0]);
+    maskUniforms.camWorld.value[1].copy(maskUniforms.camWorld.value[0]);
   }
   camera.getWorldPosition(_gHead);
   camera.getWorldDirection(_gFwd);
-  cutoutUniforms.headPos.value.copy(_gHead);
-  cutoutUniforms.headFwd.value.set(_gFwd.x, _gFwd.z).normalize(); // body faces where you look, ignoring tilt
+  maskUniforms.headPos.value.copy(_gHead);
+  maskUniforms.headFwd.value.set(_gFwd.x, _gFwd.z).normalize();
   const b = guitarView.box;
-  cutoutUniforms.box.value.set(b.forward[0], b.forward[1], b.down[0], b.down[1]);
-  cutoutUniforms.halfWidth.value = b.side;
-  cutoutUniforms.expand.value = guitarView.expand;
-  cutoutUniforms.showArea.value = guitarView.showArea ? 1 : 0;
+  maskUniforms.box.value.set(b.forward[0], b.forward[1], b.down[0], b.down[1]);
+  maskUniforms.halfWidth.value = b.side;
+  maskUniforms.expand.value = guitarView.expand;
+  maskUniforms.rise.value = guitarView.smoothing.rise;
+  maskUniforms.fall.value = guitarView.smoothing.fall;
+  maskUniforms.eyeFraction.value = eyeWidth / frameWidth;
+
+  // guitar volume from the hands: the axis runs from the strumming hand toward the fretting hand
+  const hands = guitarView.hands, g = guitarView.guitarShape;
+  maskUniforms.handMode.value = hands.valid ? 1 : 0;
+  if (hands.valid) {
+    _axis.subVectors(hands.fret, hands.strum).normalize();
+    maskUniforms.segA.value.copy(hands.strum).addScaledVector(_axis, -g.bodyBack);
+    maskUniforms.segB.value.copy(hands.strum).addScaledVector(_axis, g.headstock);
+    maskUniforms.bodyEnd.value = g.bodyBack + g.bodyFront;
+    maskUniforms.bodyRadius.value = g.bodyRadius;
+    maskUniforms.neckRadius.value = g.neckRadius;
+  }
+
+  // 1. mask at 1/3 resolution, blended with the previous frames' mask
+  const w = Math.max(1, Math.ceil(frameWidth / 3)), h = Math.max(1, Math.ceil(frameHeight / 3));
+  for (const rt of maskTargets) if (rt.width !== w || rt.height !== h) rt.setSize(w, h);
+  const previous = maskTargets[maskCurrent], next = maskTargets[1 - maskCurrent];
+  maskUniforms.prevMask.value = previous.texture;
+  maskUniforms.maskSize.value.set(w, h);
+  const frameTarget = renderer.getRenderTarget(), xrEnabled = renderer.xr.enabled;
+  renderer.xr.enabled = false; // one plain full-screen draw over both eyes, not one per eye
+  renderer.setRenderTarget(next);
+  renderer.render(maskScene, maskCamera);
+  renderer.xr.enabled = xrEnabled;
+  renderer.setRenderTarget(frameTarget);
+  maskCurrent = 1 - maskCurrent;
+
+  // 2. composite over the stadium
+  compositeUniforms.mask.value = next.texture;
+  compositeUniforms.frameSize.value.set(frameWidth, frameHeight);
+  compositeUniforms.rim.value = guitarView.rim;
+  compositeMesh.material = guitarView.showArea ? compositeMaterials.showArea : compositeMaterials.seeThrough;
   const autoClear = renderer.autoClear;
   renderer.autoClear = false;
-  renderer.render(cutoutScene, camera);
+  renderer.render(compositeScene, camera);
   renderer.autoClear = autoClear;
 }
 
+const lastGuitarMask = () => maskTargets[maskCurrent]; // the mask most recently drawn (tests)
+
 function drawGuitarCutoutXR() {
   if (!guitarView.enabled || !guitarView.available) return;
-  const xrCam = renderer.xr.getCamera();
-  const vp = xrCam.cameras[0].viewport;
-  renderGuitarCutout(xrCam.cameras, vp.z, vp.w);
+  const cams = renderer.xr.getCamera().cameras, vp0 = cams[0].viewport, vpLast = cams[cams.length - 1].viewport;
+  renderGuitarCutout(cams, vp0.z, vpLast.x + vpLast.z, vp0.w);
 }
 
 // ---------- Phone fallback (gyro look-around + optional Cardboard split screen) ----------
@@ -1888,7 +2068,7 @@ function stopPlay() {
   refreshPhoneUI();
 }
 
-window.__game = { play, human, rig, camera, renderer, mood, music, media, vrPanel, guitarView, setGuitarFit, depthArrayTexture, renderGuitarCutout, THREE }; // debug/test hook
+window.__game = { play, human, rig, camera, renderer, mood, music, media, vrPanel, guitarView, setGuitarFit, depthArrayTexture, renderGuitarCutout, lastGuitarMask, THREE }; // debug/test hook
 
 const phoneUI = document.createElement('div');
 Object.assign(phoneUI.style, { position: 'fixed', top: '12px', left: '12px', display: 'flex', gap: '8px', zIndex: '999' });
@@ -1993,7 +2173,7 @@ renderer.setAnimationLoop(() => {
     updatePlay(dt, t);
   }
   if (phone.active) updatePhoneCamera();
-  updateGuitarDepth();
+  updateGuitarDepth(dt, t);
   if (phone.active && phone.stereo) stereoEffect.render(scene, camera);
   else renderer.render(scene, camera);
   if (renderer.xr.isPresenting) drawGuitarCutoutXR();
