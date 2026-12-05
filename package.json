@@ -4,7 +4,8 @@
   "description": "Homework repository for AME 551",
   "main": "index.js",
   "scripts": {
-    "test": "playwright test"
+    "test": "playwright test",
+    "songs": "node scripts/list-songs.js"
   },
   "repository": {
     "type": "git",

@@ -973,8 +973,24 @@ async function songStore(mode, fn) {
     tx.onerror = () => reject(tx.error);
   });
 }
+// Songs in the project's songs/ folder (listed in songs/songs.json by `npm run songs`) come with the site on every
+// device; songs added with the Add songs button live only in that device's browser.
 async function loadLibrary() {
-  try { music.songs = (await songStore('readonly', (s) => s.getAll())) || []; } catch (e) { music.songs = []; }
+  let bundled = [], added = [], credits = {};
+  try {
+    const res = await fetch('songs/credits.json', { cache: 'no-cache' }); // { "file name.mp3": "Artist credit" }
+    if (res.ok) credits = await res.json();
+  } catch (e) { /* no credits file */ }
+  try {
+    const res = await fetch('songs/songs.json', { cache: 'no-cache' });
+    if (res.ok) {
+      bundled = (await res.json()).map((file) => ({
+        id: `bundled:${file}`, name: file.replace(/\.[^.]+$/, ''), url: `songs/${encodeURIComponent(file)}`, bundled: true, credit: credits[file],
+      }));
+    }
+  } catch (e) { /* no songs folder */ }
+  try { added = (await songStore('readonly', (s) => s.getAll())) || []; } catch (e) { /* no IndexedDB */ }
+  music.songs = [...bundled, ...added];
   refreshMusicUI();
 }
 async function addSongs(files) {
@@ -1010,9 +1026,9 @@ async function startPlayback() {
 }
 function playSong(song) {
   if (music.url) URL.revokeObjectURL(music.url);
-  music.url = URL.createObjectURL(song.blob);
+  music.url = song.bundled ? null : URL.createObjectURL(song.blob); // bundled songs stream from the site
   music.current = song;
-  media.src = music.url;
+  media.src = song.bundled ? song.url : music.url;
   return startPlayback();
 }
 function togglePause() {
@@ -1119,7 +1135,8 @@ musicStyle.textContent = `
   #music input[type=search] { width: 100%; box-sizing: border-box; padding: 8px; border-radius: 4px; border: 1px solid #fff6; background: #0008; color: #fff; font: inherit; }
   #music > * { flex-shrink: 0; } /* only the song list gives up space on short screens */
   #music .list { margin-top: 8px; flex: 1 1 auto; flex-shrink: 1; min-height: 48px; overflow: auto; }
-  #music .status:empty { display: none; }
+  #music .status:empty, #music .credit:empty { display: none; }
+  #music .credit { margin-bottom: 4px; font-size: 13px; opacity: 0.8; }
   #music .status { margin-bottom: 8px; padding: 8px; border-radius: 4px; background: rgba(255,200,0,0.2); color: #ffe27a; }
   #music .now { margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #music .song { display: flex; align-items: center; gap: 6px; padding: 6px; border-radius: 4px; cursor: pointer; }
@@ -1137,6 +1154,7 @@ musicPanel.innerHTML = `
   <div class="row"><strong>Music</strong><button data-act="close" aria-label="Close music panel">Close</button></div>
   <div class="status" role="status"></div>
   <div class="now">Nothing playing</div>
+  <div class="credit"></div>
   <input class="seek" type="range" min="0" max="0" step="0.1" value="0" aria-label="Song position">
   <div class="row"><span class="time">0:00 / 0:00</span></div>
   <div class="row"><button data-act="back">-10s</button><button data-act="play">Play</button><button data-act="fwd">+10s</button></div>
@@ -1177,6 +1195,7 @@ function refreshMusicUI(timeOnly = false) {
   if (timeOnly) return;
   $('[data-act=play]').textContent = media.paused ? 'Play' : 'Pause';
   $('.now').textContent = music.current ? `Now playing: ${music.current.name}` : 'Nothing playing';
+  $('.credit').textContent = music.current && music.current.credit ? `Music by ${music.current.credit}` : '';
   $('.status').textContent = music.status;
   const list = $('.list');
   list.replaceChildren();
@@ -1192,11 +1211,14 @@ function refreshMusicUI(timeOnly = false) {
     row.className = `song${song === music.current ? ' current' : ''}`;
     const name = document.createElement('span');
     name.textContent = song.name;
-    const del = document.createElement('button');
-    del.textContent = 'Remove';
-    del.setAttribute('aria-label', `Remove ${song.name}`);
-    del.addEventListener('click', (e) => { e.stopPropagation(); removeSong(song); });
-    row.append(name, del);
+    row.append(name);
+    if (!song.bundled) { // songs from the project's songs/ folder are removed by deleting the file
+      const del = document.createElement('button');
+      del.textContent = 'Remove';
+      del.setAttribute('aria-label', `Remove ${song.name}`);
+      del.addEventListener('click', (e) => { e.stopPropagation(); removeSong(song); });
+      row.append(del);
+    }
     row.addEventListener('click', () => playSong(song));
     list.appendChild(row);
   }
@@ -1244,7 +1266,11 @@ const vrPanel = (() => {
     ctx.fillText('B or Y: close', W - 40, 60);
     ctx.textAlign = 'left';
     ctx.font = '32px sans-serif';
-    ctx.fillText(music.current ? music.current.name : 'Nothing playing', 40, 120, W - 80);
+    ctx.fillText(music.current ? music.current.name : 'Nothing playing', 40, 106, W - 80);
+    if (music.current && music.current.credit) {
+      ctx.font = '22px sans-serif';
+      ctx.fillText(`Music by ${music.current.credit}`, 40, 138, W - 80);
+    }
 
     // seek bar
     const frac = isFinite(media.duration) && media.duration > 0 ? media.currentTime / media.duration : 0;

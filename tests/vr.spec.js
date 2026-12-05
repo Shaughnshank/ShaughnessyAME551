@@ -92,6 +92,7 @@ test('Quest 3: B opens the music panel in front of you; pointing at a song and p
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
 
+  await page.route('**/songs/songs.json', (route) => route.fulfill({ json: [] })); // ignore the project's real songs/
   await page.goto('/');
   await page.locator('#music input[type=file]').setInputFiles({ name: 'Test Song.wav', mimeType: 'audio/wav', buffer: makeSong() });
   await page.getByRole('button', { name: 'ENTER VR' }).click();

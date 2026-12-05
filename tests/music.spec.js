@@ -6,6 +6,7 @@ test('music: add a song, play it, seek; the crowd gets excited in the loud part'
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  await page.route('**/songs/songs.json', (route) => route.fulfill({ json: [] })); // ignore the project's real songs/
   await page.goto('/');
 
   // The panel is hidden until asked for
@@ -53,6 +54,7 @@ test.describe('small window (like the Quest browser)', () => {
   test('panel fits on screen and explains problems instead of doing nothing', async ({ page }) => {
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
+    await page.route('**/songs/songs.json', (route) => route.fulfill({ json: [] })); // ignore the project's real songs/
     await page.goto('/');
     await page.getByRole('button', { name: 'Music' }).click();
 
@@ -74,4 +76,21 @@ test.describe('small window (like the Quest browser)', () => {
     await expect(page.getByRole('status')).toContainText("Couldn't play");
     expect(errors).toEqual([]);
   });
+});
+
+test('songs in the project songs/ folder show up and play, and cannot be removed from the page', async ({ page }) => {
+  test.setTimeout(120000);
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  // Stand-in for a song committed to songs/ (and listed by `npm run songs`)
+  await page.route('**/songs/songs.json', (route) => route.fulfill({ json: ['Band Song.wav'] }));
+  await page.route('**/songs/Band%20Song.wav', (route) => route.fulfill({ body: makeSong(), contentType: 'audio/wav' }));
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Music' }).click();
+  const row = page.locator('#music .song', { hasText: 'Band Song' });
+  await expect(row).toBeVisible();
+  await expect(row.getByRole('button', { name: /Remove/ })).toHaveCount(0);
+  await row.click();
+  await expect.poll(() => page.evaluate(() => __game.media.currentTime), { timeout: 20000 }).toBeGreaterThan(1);
+  expect(errors).toEqual([]);
 });
