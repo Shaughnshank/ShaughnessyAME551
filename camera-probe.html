@@ -140,22 +140,39 @@ document.getElementById('ar').addEventListener('click', async () => {
     renderer.render(scene, camera);
   });
 
+  // Try every camera inside AR, one at a time: Quest lists a user-facing camera and two room-facing (passthrough) ones,
+  // and they may be throttled differently while the headset view is up
   if (stream) {
-    await new Promise((r) => setTimeout(r, 1500));
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const quality = () => (video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality().totalVideoFrames : NaN);
-    const q0 = quality(), t0 = performance.now();
-    Object.assign(stats, { xrFrames: 0, newImages: 0, counting: true });
-    await new Promise((r) => setTimeout(r, 4000));
-    const secs = (performance.now() - t0) / 1000;
-    stats.counting = false;
-    log(`Headset frame rate (inside AR): ${(stats.xrFrames / secs).toFixed(1)} fps`);
-    log(`Camera images seen by the AR loop: ${(stats.newImages / secs).toFixed(1)} per second`);
-    log(`Camera frames decoded (video stats): ${isNaN(q0) ? 'unknown' : ((quality() - q0) / secs).toFixed(1)} per second`);
-    log(`Pixels (inside AR): ${readPixels()}`);
+    const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+    for (const cam of cams) {
+      const name = cam.label || cam.deviceId.slice(0, 8);
+      let next;
+      stream.getTracks().forEach((t) => t.stop());
+      try {
+        next = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: cam.deviceId }, width: { ideal: 1280 }, height: { ideal: 960 }, frameRate: { ideal: 30 } } });
+      } catch (e) {
+        log(`${name}: could not open in AR (${e.name}: ${e.message})`);
+        continue;
+      }
+      stream = next;
+      video.srcObject = stream;
+      await video.play().catch(() => {});
+      await sleep(1500);
+      const q0 = quality(), t0 = performance.now();
+      Object.assign(stats, { xrFrames: 0, newImages: 0, counting: true });
+      await sleep(3000);
+      const secs = (performance.now() - t0) / 1000;
+      stats.counting = false;
+      const set = stream.getVideoTracks()[0].getSettings();
+      log(`${name} (${set.width}x${set.height}): ${(stats.newImages / secs).toFixed(1)} images/s seen in AR, ` +
+        `${isNaN(q0) ? '?' : ((quality() - q0) / secs).toFixed(1)} decoded/s, headset ${(stats.xrFrames / secs).toFixed(0)} fps, ${readPixels()}`);
+    }
   } else {
     log('Camera not allowed before AR (step 1), so camera-in-AR was not tested');
   }
-  log('Wave a hand in front of you: does the camera panel follow smoothly? Then exit AR with the Meta button.');
+  log('Done. While each camera was being tested, the panel showed its feed. Exit AR with the Meta button.');
   session.addEventListener('end', () => {
     renderer.setAnimationLoop(null);
     renderer.domElement.remove();
