@@ -985,85 +985,113 @@ function buildAudioGraph() {
   const wet = ctx.createGain();
   wet.gain.value = 0.45;
   source.connect(preDelay).connect(reverb).connect(wet).connect(listener.getInput());
-  buildCrowdNoise(ctx, preDelay);
+  music.reverbIn = preDelay; // the crowd samples get a little of the stadium reverb too
   music.analyser = ctx.createAnalyser();
   music.analyser.fftSize = 2048;
   music.analyser.smoothingTimeConstant = 0.5;
   source.connect(music.analyser);
 }
 
-// ----- Crowd noise: a procedural crowd (filtered noise from spots around the field and stands, through the reverb).
-// It follows the same mood as the crowd's motion and the lights: chatter when idle, a murmur in soft parts, a roar in
-// loud ones with surges on the beat, a cheer when the music kicks up, applause when a song ends; silent in the lobby.
-const crowdNoise = { voices: [], level: 0, swell: 0, applause: 0, slowExcite: 0.3, volume: 0.7 }; // volume: overall crowd loudness (~10dB under the music on stage at full roar)
-const CROWD_SPOTS = [[-25, 2, -20], [25, 2, -20], [0, 2, 25], [-62, 15, 10], [62, 15, 10], [0, 22, 98]];
-function noiseBuffer(ctx, seconds) { // pink noise
-  const len = Math.floor(ctx.sampleRate * seconds), buf = ctx.createBuffer(1, len, ctx.sampleRate), d = buf.getChannelData(0);
-  let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
-  for (let i = 0; i < len; i++) {
-    const w = Math.random() * 2 - 1;
-    b0 = 0.99886 * b0 + w * 0.0555179; b1 = 0.99332 * b1 + w * 0.0750759; b2 = 0.969 * b2 + w * 0.153852;
-    b3 = 0.8665 * b3 + w * 0.3104856; b4 = 0.55 * b4 + w * 0.5329522; b5 = -0.7616 * b5 - w * 0.016898;
-    d[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.11;
-    b6 = w * 0.115926;
+// ----- Crowd sounds: recorded samples from sounds/crowd/ -----
+// A new song: "Start of Song" plays, and over its last seconds "Cheer Loop" fades in; the loop's loudness then rises
+// and falls with the same mood as the crowd's motion and the lights. A song that finishes: "End of Song" plays to the
+// end of its file while the loop fades out. Stereo recordings, so they play as surrounding ambience (with a little of
+// the stadium reverb), not from points in the stadium. Silent in the lobby.
+const CROWD_SAMPLES = { start: 'Start of Song.wav', loop: 'Cheer Loop.wav', end: 'End of Song.wav' };
+const CROWD_FADE = 2.5; // seconds: the start cheer handing over to the loop, and the loop fading out at the end
+const crowdNoise = {
+  buffers: {}, bus: null, loop: null, startShot: null, lastEvent: null,
+  level: 0, swell: 0, slowExcite: 0.3,
+  volume: 0.45, // overall crowd loudness (the cheer loop sits ~10dB under the music in loud parts, heard from the stage)
+};
+const crowdSamplesLoaded = (async () => {
+  for (const [key, file] of Object.entries(CROWD_SAMPLES)) {
+    try {
+      const res = await fetch(`sounds/crowd/${encodeURIComponent(file)}`);
+      if (res.ok) crowdNoise.buffers[key] = await listener.context.decodeAudioData(await res.arrayBuffer());
+    } catch (e) { /* missing or undecodable: that sound is skipped */ }
   }
-  return buf;
+})();
+
+function crowdBus() {
+  if (!crowdNoise.bus) {
+    const ctx = listener.context;
+    crowdNoise.bus = ctx.createGain();
+    crowdNoise.bus.gain.value = 0;
+    crowdNoise.bus.connect(listener.getInput());
+    if (music.reverbIn) {
+      const send = ctx.createGain();
+      send.gain.value = 0.25;
+      crowdNoise.bus.connect(send).connect(music.reverbIn);
+    }
+  }
+  return crowdNoise.bus;
 }
-function buildCrowdNoise(ctx, reverbIn) {
-  const noise = noiseBuffer(ctx, 6);
-  CROWD_SPOTS.forEach(([x, y, z], i) => {
-    const src = ctx.createBufferSource();
-    src.buffer = noise;
-    src.loop = true;
-    const voice = ctx.createBiquadFilter(); // the "ahh" band of a crowd's voices
-    voice.type = 'bandpass';
-    voice.frequency.value = 650 + i * 60;
-    voice.Q.value = 0.7;
-    const tone = ctx.createBiquadFilter();  // opens up as the crowd gets louder
-    tone.type = 'lowpass';
-    tone.frequency.value = 800;
-    const amp = ctx.createGain();
-    amp.gain.value = 0;
-    // chatter: a slow random wobble in loudness, so it sounds like many voices rather than steady hiss
-    const wobbleSrc = ctx.createBufferSource();
-    wobbleSrc.buffer = noise;
-    wobbleSrc.loop = true;
-    const wobbleSmooth = ctx.createBiquadFilter();
-    wobbleSmooth.type = 'lowpass';
-    wobbleSmooth.frequency.value = 7;
-    const wobble = ctx.createGain();
-    wobble.gain.value = 0;
-    wobbleSrc.connect(wobbleSmooth).connect(wobble).connect(amp.gain);
-    src.connect(voice).connect(tone).connect(amp);
-    amp.connect(reverbIn);
-    const spot = new THREE.PositionalAudio(listener);
-    spot.setRefDistance(25);
-    spot.setRolloffFactor(1);
-    spot.setNodeSource(amp);
-    spot.position.set(x, y, z);
-    scene.add(spot);
-    src.start(0, (i * 0.97) % 6);
-    wobbleSrc.start(0, (i * 2.3 + 1) % 6);
-    crowdNoise.voices.push({ amp, tone, wobble });
-  });
+function playCrowdSample(key, when) {
+  const buffer = crowdNoise.buffers[key];
+  if (!buffer) return null;
+  const src = listener.context.createBufferSource();
+  src.buffer = buffer;
+  src.connect(crowdBus());
+  src.start(when);
+  return src;
 }
-media.addEventListener('ended', () => { crowdNoise.applause = 1; });
-function updateCrowdNoise(dt, t) {
+function stopCrowdLoop(fade) {
+  const loop = crowdNoise.loop;
+  if (!loop) return;
+  const now = listener.context.currentTime;
+  loop.fadeGain.gain.cancelScheduledValues(now);
+  loop.fadeGain.gain.setValueAtTime(loop.fadeGain.gain.value, now);
+  loop.fadeGain.gain.linearRampToValueAtTime(0, now + fade);
+  loop.src.stop(now + fade + 0.05);
+  crowdNoise.loop = null;
+}
+
+// A new song begins: the start cheer, handing over to the cheer loop
+async function crowdSongStarted() {
+  await crowdSamplesLoaded;
+  const ctx = listener.context, now = ctx.currentTime;
+  stopCrowdLoop(0.5);
+  if (crowdNoise.startShot) { try { crowdNoise.startShot.stop(now + 0.3); } catch (e) { /* already ended */ } }
+  crowdNoise.startShot = playCrowdSample('start', now);
+  crowdNoise.lastEvent = 'start';
+  const loopBuffer = crowdNoise.buffers.loop;
+  if (!loopBuffer) return;
+  const startLength = crowdNoise.buffers.start ? crowdNoise.buffers.start.duration : 0;
+  const loopAt = now + Math.max(0, startLength - CROWD_FADE);
+  const src = ctx.createBufferSource();
+  src.buffer = loopBuffer;
+  src.loop = true;
+  const moodGain = ctx.createGain(); // follows the mood every frame
+  moodGain.gain.value = crowdNoise.level;
+  const fadeGain = ctx.createGain(); // fades in under the end of the start cheer
+  fadeGain.gain.setValueAtTime(0, now);
+  fadeGain.gain.setValueAtTime(0, loopAt);
+  fadeGain.gain.linearRampToValueAtTime(1, loopAt + CROWD_FADE);
+  src.connect(moodGain).connect(fadeGain).connect(crowdBus());
+  src.start(loopAt);
+  crowdNoise.loop = { src, moodGain, fadeGain };
+}
+// The song finished: the end cheer plays out in full while the loop fades away
+async function crowdSongEnded() {
+  await crowdSamplesLoaded;
+  stopCrowdLoop(CROWD_FADE);
+  playCrowdSample('end', listener.context.currentTime);
+  crowdNoise.lastEvent = 'end';
+}
+media.addEventListener('ended', crowdSongEnded);
+
+function updateCrowdNoise(dt) {
   const e = mood.excite;
   crowdNoise.slowExcite += (e - crowdNoise.slowExcite) * (1 - Math.exp(-dt / 5));
-  if (e - crowdNoise.slowExcite > 0.12) crowdNoise.swell = Math.min(1, crowdNoise.swell + dt * 1.5); // the music kicked up: cheer
+  if (e - crowdNoise.slowExcite > 0.12) crowdNoise.swell = Math.min(1, crowdNoise.swell + dt * 1.5); // the music kicked up
   crowdNoise.swell *= Math.exp(-dt * 0.6);
-  crowdNoise.applause *= Math.exp(-dt / 3);
-  const gate = lobby.active ? 0 : 1;
-  crowdNoise.level = gate * crowdNoise.volume * (0.08 + 0.9 * e * e + 0.5 * crowdNoise.swell + 0.6 * crowdNoise.applause + 0.25 * mood.beatPulse * e);
-  if (!crowdNoise.voices.length) return;
-  const now = listener.context.currentTime, bright = Math.max(e, crowdNoise.swell, crowdNoise.applause);
-  crowdNoise.voices.forEach(({ amp, tone, wobble }, i) => {
-    const level = crowdNoise.level * (0.85 + 0.15 * Math.sin(t * 0.5 + i));
-    amp.gain.setTargetAtTime(level, now, 0.15);
-    wobble.gain.setTargetAtTime(level * 0.5, now, 0.15);
-    tone.frequency.setTargetAtTime(500 + 2500 * bright, now, 0.3);
-  });
+  // loop intensity: quieter in mellow parts, full in loud ones, lifting on the beat
+  crowdNoise.level = Math.min(1.2, 0.25 + 0.75 * Math.pow(e, 1.5) + 0.3 * crowdNoise.swell + 0.15 * mood.beatPulse * e);
+  if (!crowdNoise.bus) return;
+  const now = listener.context.currentTime;
+  crowdNoise.bus.gain.setTargetAtTime(lobby.active ? 0 : crowdNoise.volume, now, 0.2);
+  if (crowdNoise.loop) crowdNoise.loop.moodGain.gain.setTargetAtTime(crowdNoise.level, now, 0.25);
 }
 
 const _ear = new THREE.Vector3(), _spk = new THREE.Vector3();
@@ -1142,6 +1170,10 @@ async function startPlayback() {
   try {
     await media.play();
     setMusicStatus('');
+    if (music.newSong) { // a song starting (not resuming after a pause): the crowd cheers it in
+      music.newSong = false;
+      crowdSongStarted();
+    }
   } catch (e) {
     if (e.name === 'NotAllowedError') setMusicStatus('The browser blocked playback. Press Play on the page once, then try again.');
     else if (e.name !== 'AbortError') setMusicStatus(`Couldn't play "${music.current.name}": ${e.message}`); // AbortError = another song was picked
@@ -1152,6 +1184,7 @@ function playSong(song) {
   music.url = song.bundled ? null : URL.createObjectURL(song.blob); // bundled songs stream from the site
   music.current = song;
   media.src = song.bundled ? song.url : music.url;
+  music.newSong = true;
   return startPlayback();
 }
 function togglePause() {
@@ -1232,7 +1265,7 @@ function updateMood(dt, t) {
   crowdUniforms.uExcite.value = mood.excite;
   crowdUniforms.uBeat.value = mood.beat;
   updateSpeakerDelays();
-  updateCrowdNoise(dt, t);
+  updateCrowdNoise(dt);
 }
 
 // Spectrum levels for the side screens (10 bands, log-spaced), or null when nothing is playing

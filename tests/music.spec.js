@@ -40,9 +40,18 @@ test('music: add a song, play it, seek; the crowd gets excited in the loud part'
   await expect.poll(() => page.evaluate(() => __game.media.currentTime), { timeout: 20000 }).toBeGreaterThan(15);
   const loud = await page.evaluate(() => ({ excite: __game.mood.excite, bpm: __game.mood.bpm, crowd: __game.crowdNoise.level }));
   console.log('excite soft', soft.toFixed(2), 'loud', loud.excite.toFixed(2), 'bpm', loud.bpm.toFixed(0), '| crowd noise soft', softCrowd.toFixed(3), 'loud', loud.crowd.toFixed(3));
-  // the crowd noise follows the same mood: a murmur in the soft part, much louder in the loud part
-  expect(loud.crowd).toBeGreaterThan(softCrowd * 2);
-  expect(await page.evaluate(() => __game.crowdNoise.voices.length)).toBe(6);
+  // the cheer loop's intensity follows the same mood: lower in the soft part, much higher in the loud part
+  expect(loud.crowd).toBeGreaterThan(softCrowd * 1.5);
+
+  // Crowd samples: all three loaded. Starting a song cheers it in and schedules the loop (resuming after a pause or an
+  // ended song doesn't); the song's end plays the end cheer and fades the loop
+  expect(await page.evaluate(() => Object.keys(__game.crowdNoise.buffers).sort())).toEqual(['end', 'loop', 'start']);
+  await page.locator('#music .song span', { hasText: 'Test Song' }).click();
+  await expect.poll(() => page.evaluate(() => __game.media.currentTime), { timeout: 20000 }).toBeGreaterThan(0.3);
+  expect(await page.evaluate(() => ({ event: __game.crowdNoise.lastEvent, loop: !!__game.crowdNoise.loop }))).toEqual({ event: 'start', loop: true });
+  await page.evaluate(() => { __game.media.currentTime = __game.media.duration - 0.5; });
+  await expect.poll(() => page.evaluate(() => __game.crowdNoise.lastEvent), { timeout: 15000 }).toBe('end');
+  expect(await page.evaluate(() => __game.crowdNoise.loop)).toBe(null);
   expect(soft).toBeLessThan(0.3);
   expect(loud.excite).toBeGreaterThan(soft + 0.25);
 
