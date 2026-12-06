@@ -34,7 +34,7 @@ const headInBody = (page) => expect.poll(async () => {
   return Math.hypot(s.head.x - s.body.x, s.head.z - s.body.z);
 }, { timeout: 20000 }).toBeLessThan(0.2);
 
-test('Quest 3: VR starts as him; A/X toggles spectating; left stick walks, right stick snap-turns', async ({ page }) => {
+test('Quest 3: VR starts as him (no spectator mode); left stick walks, right stick snap-turns', async ({ page }) => {
   test.setTimeout(180000); // stereo rendering of the stadium is slow on software WebGL
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -53,14 +53,9 @@ test('Quest 3: VR starts as him; A/X toggles spectating; left stick walks, right
   await page.evaluate(() => __game.vrPanel.startShow());
   await expect.poll(() => page.evaluate(() => __game.lobby.active)).toBe(false);
 
-  // A: spectate from center stage, near the front
+  // A (which used to switch to spectating) does nothing: you stay him
   await pressA(page);
-  await expect.poll(async () => (await state(page)).playing).toBe(false);
-  await expect.poll(async () => (await state(page)).rig.z).toBeCloseTo(-52.8, 1);
-
-  // A again: back into his body
-  await pressA(page);
-  await expect.poll(async () => (await state(page)).playing).toBe(true);
+  expect((await state(page)).playing).toBe(true);
   await headInBody(page);
   const start = await state(page);
 
@@ -83,10 +78,6 @@ test('Quest 3: VR starts as him; A/X toggles spectating; left stick walks, right
   expect(after.heading - before.heading).toBeCloseTo(-Math.PI / 6, 1);
   expect(Math.hypot(after.head.x - before.head.x, after.head.z - before.head.z)).toBeLessThan(0.05);
 
-  // A again: back to spectating from the start spot
-  await pressA(page);
-  await expect.poll(async () => (await state(page)).playing).toBe(false);
-  expect((await state(page)).rig.z).toBeCloseTo(-52.8, 1);
   expect(errors).toEqual([]);
 });
 
@@ -153,6 +144,18 @@ test('Quest 3: entering VR puts you in the lobby with the start menu; choose a s
   });
   expect(distance).toBeGreaterThan(0.7);
   expect(distance).toBeLessThan(1.1);
+  expect(await page.evaluate(() => __game.media.paused)).toBe(true);
+
+  // + Add song opens the device's file picker; the chosen file is added and selected, ready to play
+  await page.evaluate(() => {
+    window.__pickerOpened = 0;
+    HTMLInputElement.prototype.click = function () { if (this.type === 'file') window.__pickerOpened++; };
+  });
+  await pressPanelButton(page, (b, panel) => b.y === 98);
+  expect(await page.evaluate(() => window.__pickerOpened)).toBe(1);
+  await page.locator('#music input[type=file]').setInputFiles({ name: 'From The Quest.mp3', mimeType: 'audio/wav', buffer: makeSong() });
+  await expect.poll(() => page.evaluate(() => __game.vrPanel.selected && __game.vrPanel.selected.name)).toBe('From The Quest');
+  expect(await page.evaluate(() => __game.music.status)).toBe('Added "From The Quest"');
   expect(await page.evaluate(() => __game.media.paused)).toBe(true);
 
   // Choose the second song: it's selected, not played

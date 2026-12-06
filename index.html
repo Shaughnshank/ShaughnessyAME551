@@ -78,13 +78,14 @@ const rig = new THREE.Group();
 rig.add(camera);
 scene.add(rig);
 
-// In VR the player starts center stage, facing the crowd (rig faces -z by default, so turn it around).
-// Applied only while a session is active so the desktop orbit camera keeps working in world space.
-function placeSpectator() {
+// When a VR session starts, put the player center stage facing the crowd (rig faces -z by default, so turn it
+// around) until the headset is lined up with the performer's body. Only during a session, so the desktop orbit
+// camera keeps working in world space.
+function placeOnStage() {
   rig.position.set(0, STAGE.h, STAGE.zc + STAGE.d / 2 - 1.8);
   rig.rotation.y = Math.PI;
 }
-renderer.xr.addEventListener('sessionstart', placeSpectator);
+renderer.xr.addEventListener('sessionstart', placeOnStage);
 renderer.xr.addEventListener('sessionend', () => {
   rig.position.set(0, 0, 0);
   rig.rotation.y = 0;
@@ -97,7 +98,7 @@ controls.update();
 
 // ---------- Stadium venue ----------
 // Layout (meters): an open-air elliptical bowl around a field. The main stage is at the -z end facing +z, with the
-// field crowd in front of it. The VR player starts on stage (see placeSpectator).
+// field crowd in front of it. The VR player starts on stage as the performer (see placeOnStage).
 const STAGE = { w: 44, d: 18, h: 2.2, zc: -60 };
 STAGE.front = STAGE.zc + STAGE.d / 2; // z = -51
 const SPOT_Z = STAGE.front - 4;       // where the performers stand
@@ -1037,12 +1038,15 @@ async function loadLibrary() {
   refreshMusicUI();
 }
 async function addSongs(files) {
+  const added = [];
   for (const file of files) {
     const song = { name: file.name.replace(/\.[^.]+$/, ''), type: file.type, blob: file };
     try { song.id = await songStore('readwrite', (s) => s.add(song)); } catch (e) { song.id = `session-${Math.random()}`; } // too big to store: keep for this visit
     music.songs.push(song);
+    added.push(song);
   }
   refreshMusicUI();
+  return added;
 }
 async function removeSong(song) {
   if (music.current === song) { media.pause(); media.removeAttribute('src'); media.load(); music.current = null; videoPlane.visible = false; }
@@ -1211,7 +1215,20 @@ const $ = (sel) => musicPanel.querySelector(sel);
 const fmt = (s) => (isFinite(s) ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '0:00');
 const filteredSongs = () => music.songs.filter((s) => s.name.toLowerCase().includes(music.filter));
 
-$('input[type=file]').addEventListener('change', (e) => { addSongs([...e.target.files]); e.target.value = ''; });
+$('input[type=file]').addEventListener('change', async (e) => {
+  const added = await addSongs([...e.target.files]);
+  e.target.value = '';
+  if (!added.length) return;
+  // picked from the VR start menu: select the new song, ready to play
+  vrPanel.selected = added[added.length - 1];
+  vrPanel.page = Math.floor(music.songs.indexOf(vrPanel.selected) / 6);
+  setMusicStatus(added.length === 1 ? `Added "${added[0].name}"` : `Added ${added.length} songs`);
+});
+// Open the device's file picker for songs (the VR start menu's Add song button)
+function pickSongFiles() {
+  setMusicStatus('Choose an MP3 on your Quest. If no file picker opens, exit VR and use Music > Add songs on the page.');
+  $('input[type=file]').click();
+}
 $('input[type=search]').addEventListener('input', (e) => { music.filter = e.target.value.trim().toLowerCase(); refreshMusicUI(); });
 $('.seek').addEventListener('input', (e) => seekTo(Number(e.target.value)));
 $('.vol').addEventListener('input', (e) => listener.setMasterVolume(Number(e.target.value)));
@@ -1331,6 +1348,7 @@ const vrPanel = (() => {
     ctx.fillText('Ready to play?', 40, 80);
     ctx.font = '30px sans-serif';
     ctx.fillText('Choose a song', 40, 140);
+    button(W - 300, 98, 260, 56, '+ Add song', pickSongFiles);
     if (!panel.selected && music.songs.length) panel.selected = music.songs[0];
     songList(START_LIST_Y, panel.selected, (song) => { panel.selected = song; });
     if (music.status) {
@@ -2002,13 +2020,12 @@ Object.assign(hint.style, {
 document.body.appendChild(hint);
 
 // ----- VR play: the headset drives the body. Left stick moves, right stick snap-turns, A/X toggles play. -----
-const vr = { alignFrames: 0, turnReady: true, toggleHeld: false, menuHeld: false, startedPlay: false, frames: 0, startMenuPending: false };
-let drawVRSign = () => {}; // set up with the in-headset sign below
+const vr = { alignFrames: 0, turnReady: true, menuHeld: false, startedPlay: false, frames: 0, startMenuPending: false };
 const _head = new THREE.Vector3(), _headQuat = new THREE.Quaternion(), _fwd = new THREE.Vector3(), _off = new THREE.Vector3();
 const _vrEuler = new THREE.Euler(), _yAxis = new THREE.Vector3(0, 1, 0);
 
 function readVRInput() {
-  const input = { moveX: 0, moveY: 0, turn: 0, toggle: false, menu: false };
+  const input = { moveX: 0, moveY: 0, turn: 0, menu: false };
   const session = renderer.xr.getSession();
   if (!session) return input;
   for (const source of session.inputSources) {
@@ -2018,7 +2035,6 @@ function readVRInput() {
     const x = gp.axes[i] || 0, y = gp.axes[i + 1] || 0;
     if (source.handedness === 'left') { input.moveX = x; input.moveY = -y; }
     if (source.handedness === 'right') input.turn = x;
-    if (gp.buttons[4] && gp.buttons[4].pressed) input.toggle = true; // A (right) or X (left)
     if (gp.buttons[5] && gp.buttons[5].pressed) input.menu = true;   // B (right) or Y (left)
   }
   return input;
@@ -2113,9 +2129,7 @@ function stopPlay() {
   stick.style.display = hint.style.display = 'none';
   human.scale.setScalar(1);
   controls.enabled = true;
-  if (renderer.xr.isPresenting) {
-    placeSpectator();
-  } else {
+  if (!renderer.xr.isPresenting) {
     camera.position.set(0, 28, 55);
     controls.update(); // back to the orbit overview
   }
@@ -2146,11 +2160,10 @@ function refreshPhoneUI() {
   cardboardBtn.style.display = phone.active ? '' : 'none';
   exitBtn.style.display = idle ? 'none' : '';
   vrButton.style.display = phone.active ? 'none' : '';
-  drawVRSign(play.active);
 }
 refreshPhoneUI();
 document.body.appendChild(phoneUI);
-// VR starts in play mode: you are the blue-haired performer (A/X switches to spectating)
+// In VR you are always the blue-haired performer
 renderer.xr.addEventListener('sessionstart', () => {
   stopPhone();
   vr.frames = 0;
@@ -2178,19 +2191,15 @@ const vrSign = (() => {
   const ctx = canvas.getContext('2d');
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  drawVRSign = (playing) => {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = 'rgba(0,0,0,0.75)';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = '#fff';
-    ctx.textAlign = 'center';
-    ctx.font = 'bold 64px sans-serif';
-    ctx.fillText(playing ? 'Press A or X to spectate' : 'Press A or X to play as blue hair', 512, 100);
-    ctx.font = '44px sans-serif';
-    ctx.fillText('Left stick: move  ·  Right stick: turn  ·  B or Y: music', 512, 190);
-    tex.needsUpdate = true;
-  };
-  drawVRSign(false);
+  ctx.fillStyle = 'rgba(0,0,0,0.75)';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#fff';
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 56px sans-serif';
+  ctx.fillText('Left stick: move  ·  Right stick: turn', 512, 100);
+  ctx.font = '48px sans-serif';
+  ctx.fillText('B or Y: music', 512, 180);
+  tex.needsUpdate = true;
   const sign = new THREE.Mesh(new THREE.PlaneGeometry(1, 0.25), new THREE.MeshBasicMaterial({ map: tex, transparent: true, fog: false }));
   sign.position.set(0, STAGE.h + 1.0, STAGE.zc + STAGE.d / 2 - 0.4); // just in front of the VR start spot
   sign.rotation.set(0.35, Math.PI, 0); // faces the start spot (-z), tilted up toward the eyes
@@ -2327,10 +2336,8 @@ renderer.setAnimationLoop(() => {
     const input = readVRInput();
     if (lobby.active) { // in the lobby you only turn around and use the menu
       input.moveX = input.moveY = 0;
-      input.toggle = input.menu = false;
+      input.menu = false;
     }
-    if (input.toggle && !vr.toggleHeld) (play.active ? stopPlay : startPlay)();
-    vr.toggleHeld = input.toggle;
     if (input.menu && !vr.menuHeld) vrPanel.toggle();
     vr.menuHeld = input.menu;
     vr.frames++;
