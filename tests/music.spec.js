@@ -24,6 +24,7 @@ test('music: add a song, play it, seek; the crowd gets excited in the loud part'
   // Soft section
   await expect.poll(() => page.evaluate(() => __game.media.currentTime), { timeout: 20000 }).toBeGreaterThan(6);
   const soft = await page.evaluate(() => __game.mood.excite);
+  const softCrowd = await page.evaluate(() => __game.crowdNoise.level);
 
   // Pause / resume
   await page.getByRole('button', { name: 'Pause', exact: true }).click();
@@ -37,8 +38,11 @@ test('music: add a song, play it, seek; the crowd gets excited in the loud part'
   await expect.poll(() => page.evaluate(() => __game.media.currentTime)).toBeGreaterThan(14);
   await page.evaluate(() => { __game.media.currentTime = 8.2; __game.media.play(); }); // back to the start of the loud part (the song may have ended)
   await expect.poll(() => page.evaluate(() => __game.media.currentTime), { timeout: 20000 }).toBeGreaterThan(15);
-  const loud = await page.evaluate(() => ({ excite: __game.mood.excite, bpm: __game.mood.bpm }));
-  console.log('excite soft', soft.toFixed(2), 'loud', loud.excite.toFixed(2), 'bpm', loud.bpm.toFixed(0));
+  const loud = await page.evaluate(() => ({ excite: __game.mood.excite, bpm: __game.mood.bpm, crowd: __game.crowdNoise.level }));
+  console.log('excite soft', soft.toFixed(2), 'loud', loud.excite.toFixed(2), 'bpm', loud.bpm.toFixed(0), '| crowd noise soft', softCrowd.toFixed(3), 'loud', loud.crowd.toFixed(3));
+  // the crowd noise follows the same mood: a murmur in the soft part, much louder in the loud part
+  expect(loud.crowd).toBeGreaterThan(softCrowd * 2);
+  expect(await page.evaluate(() => __game.crowdNoise.voices.length)).toBe(6);
   expect(soft).toBeLessThan(0.3);
   expect(loud.excite).toBeGreaterThan(soft + 0.25);
 

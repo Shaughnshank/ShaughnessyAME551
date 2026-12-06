@@ -335,7 +335,7 @@ for (const sx of [-1, 1]) {
   box(0.7, 0.35, 0.45, 0x111114, sx * 3.6, STAGE.h + 0.18, monZ);
   obstacles.push([sx * 3.6 - 0.35, sx * 3.6 + 0.35, monZ - 0.22, monZ + 0.22]);
 }
-for (const x of [-0.8, 1.0]) {
+for (const x of [1.0]) { // the red-haired performer's mic (the blue-haired one, you, plays without one)
   box(0.015, 1.5, 0.015, 0x888888, x, STAGE.h + 0.75, SPOT_Z + 0.5, { metalness: 0.8 });
   box(0.04, 0.04, 0.12, 0x222222, x, STAGE.h + 1.5, SPOT_Z + 0.45);
 }
@@ -954,7 +954,7 @@ function stadiumImpulse(ctx, seconds) {
       lp += (Math.random() * 2 - 1 - lp) * (0.6 - 0.45 * t); // tail gets darker as it decays
       data[i] = lp * Math.pow(1 - t, 3);
     }
-    for (const [time, gain] of [[0.21, 0.5], [0.37, 0.35], [0.62, 0.25]]) data[Math.floor(time * rate) + ch * 37] += gain; // echoes off the stands
+    for (const [time, gain] of [[0.21, 0.3], [0.37, 0.2], [0.62, 0.12]]) data[Math.floor(time * rate) + ch * 37] += gain; // echoes off the stands
   }
   return ir;
 }
@@ -964,8 +964,9 @@ function buildAudioGraph() {
   if (music.analyser) return;
   const ctx = listener.context;
   const source = ctx.createMediaElementSource(media);
-  for (const [x, y, z] of SPEAKERS) {
+  SPEAKERS.forEach(([x, y, z], i) => {
     const speaker = new THREE.PositionalAudio(listener);
+    if (i >= 2) speaker.setVolume(0.6); // the far towers arrive late from the stage, like an echo: keep them lower
     speaker.panner.panningModel = 'HRTF';
     speaker.setDistanceModel('inverse');
     speaker.setRefDistance(6);
@@ -976,18 +977,93 @@ function buildAudioGraph() {
     speaker.position.set(x, y, z);
     scene.add(speaker);
     speakers.push({ speaker, delay });
-  }
+  });
   const preDelay = ctx.createDelay(1);
   preDelay.delayTime.value = 0.08;
   const reverb = ctx.createConvolver();
-  reverb.buffer = stadiumImpulse(ctx, 4.5);
+  reverb.buffer = stadiumImpulse(ctx, 3.5);
   const wet = ctx.createGain();
-  wet.gain.value = 0.7;
+  wet.gain.value = 0.45;
   source.connect(preDelay).connect(reverb).connect(wet).connect(listener.getInput());
+  buildCrowdNoise(ctx, preDelay);
   music.analyser = ctx.createAnalyser();
   music.analyser.fftSize = 2048;
   music.analyser.smoothingTimeConstant = 0.5;
   source.connect(music.analyser);
+}
+
+// ----- Crowd noise: a procedural crowd (filtered noise from spots around the field and stands, through the reverb).
+// It follows the same mood as the crowd's motion and the lights: chatter when idle, a murmur in soft parts, a roar in
+// loud ones with surges on the beat, a cheer when the music kicks up, applause when a song ends; silent in the lobby.
+const crowdNoise = { voices: [], level: 0, swell: 0, applause: 0, slowExcite: 0.3, volume: 0.7 }; // volume: overall crowd loudness (~10dB under the music on stage at full roar)
+const CROWD_SPOTS = [[-25, 2, -20], [25, 2, -20], [0, 2, 25], [-62, 15, 10], [62, 15, 10], [0, 22, 98]];
+function noiseBuffer(ctx, seconds) { // pink noise
+  const len = Math.floor(ctx.sampleRate * seconds), buf = ctx.createBuffer(1, len, ctx.sampleRate), d = buf.getChannelData(0);
+  let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+  for (let i = 0; i < len; i++) {
+    const w = Math.random() * 2 - 1;
+    b0 = 0.99886 * b0 + w * 0.0555179; b1 = 0.99332 * b1 + w * 0.0750759; b2 = 0.969 * b2 + w * 0.153852;
+    b3 = 0.8665 * b3 + w * 0.3104856; b4 = 0.55 * b4 + w * 0.5329522; b5 = -0.7616 * b5 - w * 0.016898;
+    d[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.11;
+    b6 = w * 0.115926;
+  }
+  return buf;
+}
+function buildCrowdNoise(ctx, reverbIn) {
+  const noise = noiseBuffer(ctx, 6);
+  CROWD_SPOTS.forEach(([x, y, z], i) => {
+    const src = ctx.createBufferSource();
+    src.buffer = noise;
+    src.loop = true;
+    const voice = ctx.createBiquadFilter(); // the "ahh" band of a crowd's voices
+    voice.type = 'bandpass';
+    voice.frequency.value = 650 + i * 60;
+    voice.Q.value = 0.7;
+    const tone = ctx.createBiquadFilter();  // opens up as the crowd gets louder
+    tone.type = 'lowpass';
+    tone.frequency.value = 800;
+    const amp = ctx.createGain();
+    amp.gain.value = 0;
+    // chatter: a slow random wobble in loudness, so it sounds like many voices rather than steady hiss
+    const wobbleSrc = ctx.createBufferSource();
+    wobbleSrc.buffer = noise;
+    wobbleSrc.loop = true;
+    const wobbleSmooth = ctx.createBiquadFilter();
+    wobbleSmooth.type = 'lowpass';
+    wobbleSmooth.frequency.value = 7;
+    const wobble = ctx.createGain();
+    wobble.gain.value = 0;
+    wobbleSrc.connect(wobbleSmooth).connect(wobble).connect(amp.gain);
+    src.connect(voice).connect(tone).connect(amp);
+    amp.connect(reverbIn);
+    const spot = new THREE.PositionalAudio(listener);
+    spot.setRefDistance(25);
+    spot.setRolloffFactor(1);
+    spot.setNodeSource(amp);
+    spot.position.set(x, y, z);
+    scene.add(spot);
+    src.start(0, (i * 0.97) % 6);
+    wobbleSrc.start(0, (i * 2.3 + 1) % 6);
+    crowdNoise.voices.push({ amp, tone, wobble });
+  });
+}
+media.addEventListener('ended', () => { crowdNoise.applause = 1; });
+function updateCrowdNoise(dt, t) {
+  const e = mood.excite;
+  crowdNoise.slowExcite += (e - crowdNoise.slowExcite) * (1 - Math.exp(-dt / 5));
+  if (e - crowdNoise.slowExcite > 0.12) crowdNoise.swell = Math.min(1, crowdNoise.swell + dt * 1.5); // the music kicked up: cheer
+  crowdNoise.swell *= Math.exp(-dt * 0.6);
+  crowdNoise.applause *= Math.exp(-dt / 3);
+  const gate = lobby.active ? 0 : 1;
+  crowdNoise.level = gate * crowdNoise.volume * (0.08 + 0.9 * e * e + 0.5 * crowdNoise.swell + 0.6 * crowdNoise.applause + 0.25 * mood.beatPulse * e);
+  if (!crowdNoise.voices.length) return;
+  const now = listener.context.currentTime, bright = Math.max(e, crowdNoise.swell, crowdNoise.applause);
+  crowdNoise.voices.forEach(({ amp, tone, wobble }, i) => {
+    const level = crowdNoise.level * (0.85 + 0.15 * Math.sin(t * 0.5 + i));
+    amp.gain.setTargetAtTime(level, now, 0.15);
+    wobble.gain.setTargetAtTime(level * 0.5, now, 0.15);
+    tone.frequency.setTargetAtTime(500 + 2500 * bright, now, 0.3);
+  });
 }
 
 const _ear = new THREE.Vector3(), _spk = new THREE.Vector3();
@@ -1156,6 +1232,7 @@ function updateMood(dt, t) {
   crowdUniforms.uExcite.value = mood.excite;
   crowdUniforms.uBeat.value = mood.beat;
   updateSpeakerDelays();
+  updateCrowdNoise(dt, t);
 }
 
 // Spectrum levels for the side screens (10 bands, log-spaced), or null when nothing is playing
@@ -1219,16 +1296,12 @@ $('input[type=file]').addEventListener('change', async (e) => {
   const added = await addSongs([...e.target.files]);
   e.target.value = '';
   if (!added.length) return;
-  // picked from the VR start menu: select the new song, ready to play
+  // select the new song in the VR start menu, ready to play
   vrPanel.selected = added[added.length - 1];
   vrPanel.page = Math.floor(music.songs.indexOf(vrPanel.selected) / 6);
   setMusicStatus(added.length === 1 ? `Added "${added[0].name}"` : `Added ${added.length} songs`);
 });
-// Open the device's file picker for songs (the VR start menu's Add song button)
-function pickSongFiles() {
-  setMusicStatus('Choose an MP3 on your Quest. If no file picker opens, exit VR and use Music > Add songs on the page.');
-  $('input[type=file]').click();
-}
+
 $('input[type=search]').addEventListener('input', (e) => { music.filter = e.target.value.trim().toLowerCase(); refreshMusicUI(); });
 $('.seek').addEventListener('input', (e) => seekTo(Number(e.target.value)));
 $('.vol').addEventListener('input', (e) => listener.setMasterVolume(Number(e.target.value)));
@@ -1348,7 +1421,11 @@ const vrPanel = (() => {
     ctx.fillText('Ready to play?', 40, 80);
     ctx.font = '30px sans-serif';
     ctx.fillText('Choose a song', 40, 140);
-    button(W - 300, 98, 260, 56, '+ Add song', pickSongFiles);
+    ctx.font = '22px sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.fillText('Add songs with the Music button on the page', W - 40, 140); // file pickers can't open inside VR
+    ctx.textAlign = 'left';
     if (!panel.selected && music.songs.length) panel.selected = music.songs[0];
     songList(START_LIST_Y, panel.selected, (song) => { panel.selected = song; });
     if (music.status) {
@@ -2136,7 +2213,7 @@ function stopPlay() {
   refreshPhoneUI();
 }
 
-window.__game = { play, human, rig, camera, renderer, mood, music, media, vrPanel, guitarView, setGuitarFit, depthArrayTexture, renderGuitarCutout, lastGuitarMask, THREE }; // debug/test hook
+window.__game = { play, human, rig, camera, renderer, mood, music, media, crowdNoise, vrPanel, guitarView, setGuitarFit, depthArrayTexture, renderGuitarCutout, lastGuitarMask, THREE }; // debug/test hook
 
 const phoneUI = document.createElement('div');
 Object.assign(phoneUI.style, { position: 'fixed', top: '12px', left: '12px', display: 'flex', gap: '8px', zIndex: '999' });

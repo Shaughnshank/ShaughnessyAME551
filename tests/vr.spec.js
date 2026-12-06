@@ -146,18 +146,6 @@ test('Quest 3: entering VR puts you in the lobby with the start menu; choose a s
   expect(distance).toBeLessThan(1.1);
   expect(await page.evaluate(() => __game.media.paused)).toBe(true);
 
-  // + Add song opens the device's file picker; the chosen file is added and selected, ready to play
-  await page.evaluate(() => {
-    window.__pickerOpened = 0;
-    HTMLInputElement.prototype.click = function () { if (this.type === 'file') window.__pickerOpened++; };
-  });
-  await pressPanelButton(page, (b, panel) => b.y === 98);
-  expect(await page.evaluate(() => window.__pickerOpened)).toBe(1);
-  await page.locator('#music input[type=file]').setInputFiles({ name: 'From The Quest.mp3', mimeType: 'audio/wav', buffer: makeSong() });
-  await expect.poll(() => page.evaluate(() => __game.vrPanel.selected && __game.vrPanel.selected.name)).toBe('From The Quest');
-  expect(await page.evaluate(() => __game.music.status)).toBe('Added "From The Quest"');
-  expect(await page.evaluate(() => __game.media.paused)).toBe(true);
-
   // Choose the second song: it's selected, not played
   await pressPanelButton(page, (b, panel) => b.y === panel.startListY + 64);
   expect(await page.evaluate(() => __game.vrPanel.selected && __game.vrPanel.selected.name)).toBe('Second Song');
