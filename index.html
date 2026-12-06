@@ -2714,17 +2714,9 @@ function phoneButton(label, onClick) {
   phoneUI.appendChild(b);
   return b;
 }
-const playBtn = phoneButton('Play as blue hair', startPlay);
-const lookBtn = phoneButton('Look around (phone)', startPhone);
-const cardboardBtn = phoneButton('Cardboard', () => setStereo(!phone.stereo));
-const exitBtn = phoneButton('Exit', () => { stopPhone(); stopPlay(); });
+// The page itself only offers the music panel (and ENTER VR); the game is played in the headset
 phoneButton('Music', () => toggleMusicPanel());
 function refreshPhoneUI() {
-  const idle = !phone.active && !play.active;
-  playBtn.style.display = idle ? '' : 'none';
-  lookBtn.style.display = idle && navigator.maxTouchPoints > 0 ? '' : 'none'; // gyro look-around: phones and tablets only
-  cardboardBtn.style.display = phone.active ? '' : 'none';
-  exitBtn.style.display = idle ? 'none' : '';
   vrButton.style.display = phone.active ? 'none' : '';
 }
 refreshPhoneUI();
