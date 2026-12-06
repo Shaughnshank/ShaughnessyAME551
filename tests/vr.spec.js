@@ -85,7 +85,39 @@ test('Quest 3: VR starts as him; A/X toggles spectating; left stick walks, right
   expect(errors).toEqual([]);
 });
 
-test('Quest 3: B opens the music panel in front of you; pointing at a song and pulling the trigger plays it', async ({ page }) => {
+// Point the right controller from the headset at the panel button picked by `which` (run in the page), and pull the trigger
+async function pressPanelButton(page, which) {
+  await page.evaluate((whichSrc) => {
+    const { rig, camera, vrPanel } = __game;
+    const THREE_V = camera.position.constructor, THREE_Q = camera.quaternion.constructor;
+    vrPanel.draw();
+    const { W, H, PW, PH } = vrPanel.size;
+    const pick = new Function(`return ${whichSrc}`)();
+    const b = vrPanel.buttons.find((x) => pick(x, vrPanel));
+    const u = (b.x + b.w / 2) / W, v = 1 - (b.y + b.h / 2) / H;
+    const target = vrPanel.mesh.localToWorld(new THREE_V((u - 0.5) * PW, (v - 0.5) * PH, 0));
+    rig.updateMatrixWorld();
+    const from = camera.position.clone();
+    const dir = rig.worldToLocal(target.clone()).sub(from).normalize();
+    const q = new THREE_Q().setFromUnitVectors(new THREE_V(0, 0, -1), dir);
+    const c = __xrDevice.controllers.right;
+    c.position.set(from.x, from.y, from.z);
+    c.quaternion.set(q.x, q.y, q.z, q.w);
+  }, which.toString());
+  await page.waitForTimeout(600);
+  await page.evaluate(() => __xrDevice.controllers.right.updateButtonValue('trigger', 1));
+  await page.waitForTimeout(400);
+  await page.evaluate(() => __xrDevice.controllers.right.updateButtonValue('trigger', 0));
+  await page.waitForTimeout(400);
+}
+const pressB = async (page) => {
+  await page.evaluate(() => __xrDevice.controllers.right.updateButtonValue('b-button', 1));
+  await page.waitForTimeout(400);
+  await page.evaluate(() => __xrDevice.controllers.right.updateButtonValue('b-button', 0));
+  await page.waitForTimeout(400);
+};
+
+test('Quest 3: entering VR shows the start menu; choose a song, guitar view, Play starts the song; B then opens the music controls', async ({ page }) => {
   test.setTimeout(180000);
   const { makeSong } = require('./song');
   const errors = [];
@@ -94,15 +126,14 @@ test('Quest 3: B opens the music panel in front of you; pointing at a song and p
 
   await page.route('**/songs/songs.json', (route) => route.fulfill({ json: [] })); // ignore the project's real songs/
   await page.goto('/');
-  await page.locator('#music input[type=file]').setInputFiles({ name: 'Test Song.wav', mimeType: 'audio/wav', buffer: makeSong() });
+  for (const name of ['First Song.wav', 'Second Song.wav']) {
+    await page.locator('#music input[type=file]').setInputFiles({ name, mimeType: 'audio/wav', buffer: makeSong() });
+  }
   await page.getByRole('button', { name: 'ENTER VR' }).click();
   await headInBody(page);
 
-  // B: the panel opens about 0.9m in front of the headset, facing it
-  await page.evaluate(() => __xrDevice.controllers.right.updateButtonValue('b-button', 1));
-  await page.waitForTimeout(400);
-  await page.evaluate(() => __xrDevice.controllers.right.updateButtonValue('b-button', 0));
-  await expect.poll(() => page.evaluate(() => __game.vrPanel.mesh.visible)).toBe(true);
+  // The start menu appears by itself, about 0.9m in front of the headset, with nothing playing yet
+  await expect.poll(() => page.evaluate(() => __game.vrPanel.mesh.visible && __game.vrPanel.mode), { timeout: 15000 }).toBe('start');
   const distance = await page.evaluate(() => {
     const { rig, camera, vrPanel } = __game;
     rig.updateMatrixWorld();
@@ -110,30 +141,30 @@ test('Quest 3: B opens the music panel in front of you; pointing at a song and p
   });
   expect(distance).toBeGreaterThan(0.7);
   expect(distance).toBeLessThan(1.1);
+  expect(await page.evaluate(() => __game.media.paused)).toBe(true);
 
-  // Aim the right controller from the headset at the first song row, then pull the trigger
-  await page.evaluate(() => {
-    const { rig, camera, vrPanel } = __game;
-    const THREE_V = camera.position.constructor, THREE_Q = camera.quaternion.constructor;
-    vrPanel.draw();
-    const { W, H, PW, PH } = vrPanel.size;
-    const row = vrPanel.buttons.find((b) => b.y === vrPanel.listY);       // first song in the list
-    const u = (row.x + row.w / 2) / W, v = 1 - (row.y + row.h / 2) / H;
-    const target = vrPanel.mesh.localToWorld(new THREE_V((u - 0.5) * PW, (v - 0.5) * PH, 0));
-    rig.updateMatrixWorld();
-    const local = rig.worldToLocal(target.clone());
-    const from = camera.position.clone();
-    const dir = local.sub(from).normalize();
-    const q = new THREE_Q().setFromUnitVectors(new THREE_V(0, 0, -1), dir);
-    const c = __xrDevice.controllers.right;
-    c.position.set(from.x, from.y, from.z);
-    c.quaternion.set(q.x, q.y, q.z, q.w);
-  });
-  await page.waitForTimeout(600);
-  await page.evaluate(() => __xrDevice.controllers.right.updateButtonValue('trigger', 1));
-  await page.waitForTimeout(400);
-  await page.evaluate(() => __xrDevice.controllers.right.updateButtonValue('trigger', 0));
-  await expect.poll(() => page.evaluate(() => __game.music.current && __game.music.current.name), { timeout: 15000 }).toBe('Test Song');
+  // Choose the second song: it's selected, not played
+  await pressPanelButton(page, (b, panel) => b.y === panel.startListY + 64);
+  expect(await page.evaluate(() => __game.vrPanel.selected && __game.vrPanel.selected.name)).toBe('Second Song');
+  expect(await page.evaluate(() => __game.media.paused)).toBe(true);
+
+  // Guitar view toggles
+  const guitarButton = (b, panel) => b.y === 690 && b.x === 40;
+  await pressPanelButton(page, guitarButton);
+  expect(await page.evaluate(() => __game.guitarView.enabled)).toBe(false);
+  await pressPanelButton(page, guitarButton);
+  expect(await page.evaluate(() => __game.guitarView.enabled)).toBe(true);
+
+  // Play: the chosen song starts from the beginning and the menu gets out of the way
+  await pressPanelButton(page, (b, panel) => b.y === 690 && b.x === 504);
+  await expect.poll(() => page.evaluate(() => __game.music.current && __game.music.current.name), { timeout: 15000 }).toBe('Second Song');
   await expect.poll(() => page.evaluate(() => __game.media.currentTime), { timeout: 20000 }).toBeGreaterThan(0.5);
+  expect(await page.evaluate(() => __game.vrPanel.mesh.visible)).toBe(false);
+
+  // B: the music controls, where picking another song plays it right away
+  await pressB(page);
+  await expect.poll(() => page.evaluate(() => __game.vrPanel.mesh.visible && __game.vrPanel.mode)).toBe('music');
+  await pressPanelButton(page, (b, panel) => b.y === panel.listY); // First Song
+  await expect.poll(() => page.evaluate(() => __game.music.current && __game.music.current.name), { timeout: 15000 }).toBe('First Song');
   expect(errors).toEqual([]);
 });

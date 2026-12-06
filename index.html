@@ -1267,7 +1267,9 @@ function refreshMusicUI(timeOnly = false) {
   }
 }
 
-// ----- VR UI: a floating panel, toggled with B or Y, used by pointing a controller and pulling the trigger -----
+// ----- VR UI: a floating panel, used by pointing a controller and pulling the trigger -----
+// Two modes: the start menu (shown when you enter VR: pick a song, guitar view on/off, Play) and the music controls
+// (B or Y, once the show has started).
 const vrPanel = (() => {
   const W = 1024, H = 870, ROWS = 6, LIST_Y = 400, PW = 0.8, PH = 0.8 * H / W; // canvas px; panel size in meters
   const canvas = document.createElement('canvas');
@@ -1279,7 +1281,8 @@ const vrPanel = (() => {
   mesh.renderOrder = 10; // drawn over everything, so nothing on stage can cut into it
   mesh.visible = false;
   scene.add(mesh);
-  const panel = { mesh, dirty: true, page: 0, buttons: [], lastDraw: 0, size: { W, H, PW, PH }, listY: LIST_Y };
+  const START_LIST_Y = 165;
+  const panel = { mesh, mode: 'start', selected: null, dirty: true, page: 0, buttons: [], lastDraw: 0, size: { W, H, PW, PH }, listY: LIST_Y, startListY: START_LIST_Y };
 
   function button(x, y, w, h, label, action, highlight = false) {
     ctx.fillStyle = highlight ? 'rgba(255,61,203,0.55)' : 'rgba(255,255,255,0.12)';
@@ -1294,6 +1297,70 @@ const vrPanel = (() => {
     ctx.fillText(label, x + w / 2, y + h / 2, w - 20);
     panel.buttons.push({ x, y, w, h, action });
   }
+  // Song list with paging: rows of `ROWS` from y0; pick(song) on press; the highlighted row is `current`
+  function songList(y0, current, pick) {
+    const songs = music.songs, pages = Math.max(1, Math.ceil(songs.length / ROWS));
+    panel.page = Math.min(panel.page, pages - 1);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    if (!songs.length) {
+      ctx.fillStyle = '#fff';
+      ctx.font = '30px sans-serif';
+      ctx.fillText('No songs yet. Add them with the Music button', 40, y0 + 54);
+      ctx.fillText('on the page before entering VR.', 40, y0 + 96);
+    }
+    songs.slice(panel.page * ROWS, panel.page * ROWS + ROWS).forEach((song, i) => {
+      button(40, y0 + i * 64, W - 80, 56, song.name, () => pick(song), song === current);
+    });
+    if (pages > 1) {
+      const y = y0 + ROWS * 64 + 6;
+      button(40, y, 220, 56, 'Prev page', () => { panel.page = (panel.page - 1 + pages) % pages; });
+      ctx.fillStyle = '#fff';
+      ctx.font = '28px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`Page ${panel.page + 1} of ${pages}`, W / 2, y + 38);
+      button(W - 260, y, 220, 56, 'Next page', () => { panel.page = (panel.page + 1) % pages; });
+    }
+  }
+  const guitarLabel = () => (!guitarView.available ? 'n/a' : !guitarView.enabled ? 'off' : guitarView.hands.valid ? 'hands' : 'on');
+
+  // Start menu: choose a song, guitar view on/off, then Play starts the song
+  function drawStart() {
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 56px sans-serif';
+    ctx.fillText('Stadium Show', 40, 80);
+    ctx.font = '28px sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText('B or Y: hide', W - 40, 72);
+    ctx.textAlign = 'left';
+    ctx.font = '30px sans-serif';
+    ctx.fillText('Choose a song', 40, 140);
+    if (!panel.selected && music.songs.length) panel.selected = music.songs[0];
+    songList(START_LIST_Y, panel.selected, (song) => { panel.selected = song; });
+    if (music.status) {
+      ctx.fillStyle = '#ffe27a';
+      ctx.font = '26px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillText(music.status, 40, 668, W - 80);
+    }
+    button(40, 690, 440, 100, `Guitar view: ${guitarLabel()}`, () => { guitarView.enabled = !guitarView.enabled; }, guitarView.enabled && guitarView.available);
+    button(504, 690, 480, 100, 'Play', panel.startShow, music.songs.length > 0);
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.font = '24px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText('Point a controller (or pinch) and pull the trigger to choose', W / 2, 840);
+  }
+  // Play: start the chosen song from the beginning and get the menu out of the way
+  panel.startShow = () => {
+    const song = panel.selected || music.songs[0];
+    if (!song) { setMusicStatus('No songs yet. Add them with the Music button on the page before entering VR.'); return; }
+    panel.mode = 'music';
+    mesh.visible = false;
+    playSong(song);
+  };
+
   panel.draw = () => {
     panel.buttons = [];
     ctx.clearRect(0, 0, W, H);
@@ -1302,6 +1369,13 @@ const vrPanel = (() => {
     ctx.fillStyle = '#fff';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
+    if (panel.mode === 'start') drawStart();
+    else drawMusic();
+    tex.needsUpdate = true;
+    panel.dirty = false;
+  };
+  // Music controls: what's playing, seek, transport, guitar view settings, song list
+  function drawMusic() {
     ctx.font = 'bold 44px sans-serif';
     ctx.fillText('Music', 40, 64);
     ctx.font = '28px sans-serif';
@@ -1336,7 +1410,7 @@ const vrPanel = (() => {
     button(260, 240, 150, 70, '-10s', () => skip(-10));
     button(437, 240, 150, 70, media.paused ? 'Play' : 'Pause', togglePause, !media.paused);
     button(614, 240, 150, 70, '+10s', () => skip(10));
-    button(40, 240, 200, 70, !guitarView.available ? 'Guitar: n/a' : !guitarView.enabled ? 'Guitar: off' : guitarView.hands.valid ? 'Guitar: hands' : 'Guitar: on',
+    button(40, 240, 200, 70, `Guitar: ${guitarLabel()}`,
       () => { guitarView.enabled = !guitarView.enabled; }, guitarView.enabled && guitarView.available);
     button(784, 240, 200, 70, guitarView.showArea ? 'Area: shown' : 'Show area', () => { guitarView.showArea = !guitarView.showArea; }, guitarView.showArea);
     // guitar view fit: hold the guitar where you play it, turn on Show area, and adjust until only the guitar is pink
@@ -1353,31 +1427,8 @@ const vrPanel = (() => {
     button(524, 325, 130, 60, 'Higher', () => setGuitarFit(-0.05, 0));
     label(`${fit.down[0].toFixed(2)}-${fit.down[1].toFixed(2)} m down`, 754);
     button(854, 325, 130, 60, 'Lower', () => setGuitarFit(0.05, 0));
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-    // song list
-    const songs = music.songs, pages = Math.max(1, Math.ceil(songs.length / ROWS));
-    panel.page = Math.min(panel.page, pages - 1);
-    if (!songs.length) {
-      ctx.fillStyle = '#fff';
-      ctx.font = '30px sans-serif';
-      ctx.fillText('No songs yet. Add them with the Music button', 40, LIST_Y + 54);
-      ctx.fillText('on the page before entering VR.', 40, LIST_Y + 96);
-    }
-    songs.slice(panel.page * ROWS, panel.page * ROWS + ROWS).forEach((song, i) => {
-      button(40, LIST_Y + i * 64, W - 80, 56, song.name, () => playSong(song), song === music.current);
-    });
-    if (pages > 1) {
-      button(40, H - 70, 220, 56, 'Prev page', () => { panel.page = (panel.page - 1 + pages) % pages; });
-      ctx.fillStyle = '#fff';
-      ctx.font = '28px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(`Page ${panel.page + 1} of ${pages}`, W / 2, H - 32);
-      button(W - 260, H - 70, 220, 56, 'Next page', () => { panel.page = (panel.page + 1) % pages; });
-    }
-    tex.needsUpdate = true;
-    panel.dirty = false;
-  };
+    songList(LIST_Y, music.current, playSong);
+  }
   // uv from a raycast hit -> the button under it
   panel.press = (uv) => {
     const px = uv.x * W, py = (1 - uv.y) * H;
@@ -1385,14 +1436,20 @@ const vrPanel = (() => {
     if (hit) hit.action((px - hit.x) / hit.w);
     panel.dirty = true;
   };
-  panel.toggle = () => {
-    mesh.visible = !mesh.visible;
-    if (!mesh.visible) return;
-    // open it in front of you, a little below eye level, facing you
+  // open it in front of you, a little below eye level, facing you
+  panel.show = () => {
     const heading = readHead();
     mesh.position.set(_head.x + Math.sin(heading) * 0.9, _head.y - 0.15, _head.z + Math.cos(heading) * 0.9);
     mesh.lookAt(_head);
+    mesh.visible = true;
     panel.dirty = true;
+  };
+  panel.toggle = () => { if (mesh.visible) mesh.visible = false; else panel.show(); };
+  panel.openStartMenu = () => {
+    panel.mode = 'start';
+    panel.selected = music.current;
+    panel.page = 0;
+    panel.show();
   };
   panel.update = (t) => {
     if (mesh.visible && (panel.dirty || t - panel.lastDraw > 0.25)) { panel.draw(); panel.lastDraw = t; }
@@ -1948,7 +2005,7 @@ Object.assign(hint.style, {
 document.body.appendChild(hint);
 
 // ----- VR play: the headset drives the body. Left stick moves, right stick snap-turns, A/X toggles play. -----
-const vr = { alignFrames: 0, turnReady: true, toggleHeld: false, menuHeld: false, startedPlay: false };
+const vr = { alignFrames: 0, turnReady: true, toggleHeld: false, menuHeld: false, startedPlay: false, frames: 0, startMenuPending: false };
 let drawVRSign = () => {}; // set up with the in-headset sign below
 const _head = new THREE.Vector3(), _headQuat = new THREE.Quaternion(), _fwd = new THREE.Vector3(), _off = new THREE.Vector3();
 const _vrEuler = new THREE.Euler(), _yAxis = new THREE.Vector3(0, 1, 0);
@@ -2099,6 +2156,8 @@ document.body.appendChild(phoneUI);
 // VR starts in play mode: you are the blue-haired performer (A/X switches to spectating)
 renderer.xr.addEventListener('sessionstart', () => {
   stopPhone();
+  vr.frames = 0;
+  vr.startMenuPending = true; // shown once the headset pose has arrived
   vr.startedPlay = !play.active;
   if (play.active) vr.alignFrames = 2; // become him once the headset pose arrives
   else startPlay();
@@ -2107,6 +2166,8 @@ renderer.xr.addEventListener('sessionstart', () => {
 });
 renderer.xr.addEventListener('sessionend', () => {
   phoneUI.style.display = 'flex';
+  vrPanel.mesh.visible = false;
+  vr.startMenuPending = false;
   vrSign.visible = false;
   human.scale.setScalar(1);
   if (vr.startedPlay) stopPlay(); // back to the page as it was before entering VR
@@ -2168,7 +2229,12 @@ renderer.setAnimationLoop(() => {
     vr.toggleHeld = input.toggle;
     if (input.menu && !vr.menuHeld) vrPanel.toggle();
     vr.menuHeld = input.menu;
+    vr.frames++;
     if (play.active) updateVRPlay(dt, t, input);
+    if (vr.startMenuPending && vr.frames > 3 && vr.alignFrames === 0) { // pose is in and you're in his body
+      vr.startMenuPending = false;
+      vrPanel.openStartMenu();
+    }
   } else if (play.active) {
     updatePlay(dt, t);
   }
