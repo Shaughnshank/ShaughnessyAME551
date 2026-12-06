@@ -113,6 +113,24 @@ async function pressOn(page, surface, which, { hand = false, hold = 400, arg = n
   await page.waitForTimeout(400);
 }
 const byLabel = (b, s, label) => b.label === label;
+// Move the right hand so its index fingertip sits on an effects console button, then take it away
+async function touchConsoleButton(page, label) {
+  const home = await page.evaluate((label) => {
+    const { fxConsole, rig, renderer } = __game, V = rig.position.constructor;
+    const cap = fxConsole.caps.find((c) => c.label === label);
+    const target = rig.worldToLocal(fxConsole.top.localToWorld(cap.center.clone().setZ(0.015)));
+    const device = __xrDevice.hands.right, home = { x: device.position.x, y: device.position.y, z: device.position.z };
+    // the right hand's fingertip (the tracked hand nearest the emulated right hand), in the rig's space
+    const tips = [0, 1].map((i) => renderer.xr.getHand(i).joints['index-finger-tip']).filter((j) => j && j.visible);
+    const tip = tips.map((j) => rig.worldToLocal(j.getWorldPosition(new V())))
+      .sort((a, b) => a.distanceTo(new V(home.x, home.y, home.z)) - b.distanceTo(new V(home.x, home.y, home.z)))[0];
+    device.position.set(home.x + target.x - tip.x, home.y + target.y - tip.y, home.z + target.z - tip.z);
+    return home;
+  }, label);
+  await page.waitForTimeout(600);
+  await page.evaluate((home) => __xrDevice.hands.right.position.set(home.x, home.y, home.z), home);
+  await page.waitForTimeout(600);
+}
 const pressPanelButton = (page, which) => pressOn(page, 'vrPanel', which);
 const pressMonitorButton = (page, label) => pressOn(page, 'stageMonitor', byLabel, { arg: label });
 const pressB = async (page) => {
@@ -122,7 +140,7 @@ const pressB = async (page) => {
   await page.waitForTimeout(400);
 };
 
-test('Quest 3: entering VR puts you in the lobby with the start menu; choose a song, guitar view, Play drops you into the stadium with the song playing; B then opens the music controls', async ({ page }) => {
+test('Quest 3: entering VR puts you in the lobby with the start menu; choose a song, guitar view, Play drops you into the stadium with the song playing; the stage monitor plays, pauses and skips', async ({ page }) => {
   test.setTimeout(180000);
   const { makeSong } = require('./song');
   const errors = [];
@@ -186,15 +204,13 @@ test('Quest 3: entering VR puts you in the lobby with the start menu; choose a s
   await pressMonitorButton(page, 'Next song');
   await expect.poll(() => page.evaluate(() => __game.music.current && __game.music.current.name), { timeout: 15000 }).toBe('Second Song');
 
-  // B: the music controls, where picking another song plays it right away
+  // B no longer opens anything (the old pop-up music panel is gone)
   await pressB(page);
-  await expect.poll(() => page.evaluate(() => __game.vrPanel.mesh.visible && __game.vrPanel.mode)).toBe('music');
-  await pressPanelButton(page, (b, panel) => b.y === panel.listY); // First Song
-  await expect.poll(() => page.evaluate(() => __game.music.current && __game.music.current.name), { timeout: 15000 }).toBe('First Song');
+  expect(await page.evaluate(() => __game.vrPanel.mesh.visible)).toBe(false);
   expect(errors).toEqual([]);
 });
 
-test('Quest 3, hands only (no controllers): point and pinch through the start menu, stage monitor, music panel and the effects console', async ({ page }) => {
+test('Quest 3, hands only (no controllers): point and pinch the start menu and stage monitor; touch the effects console buttons', async ({ page }) => {
   test.setTimeout(180000);
   const { makeSong } = require('./song');
   const errors = [];
@@ -230,28 +246,27 @@ test('Quest 3, hands only (no controllers): point and pinch through the start me
   expect(where.forward).toBeGreaterThan(0);
   expect(where.below).toBeGreaterThan(0.4);
 
-  // Pointing shows the ray and cursor; a quick pinch on PYRO fires the flame cannons
-  await pressOn(page, 'fxConsole', byLabel, { hand: true, arg: 'PYRO', hold: 300 });
+  // The console's buttons aren't pointable: pinching at them from afar does nothing
+  await pressOn(page, 'fxConsole', byLabel, { hand: true, arg: 'PYRO' });
+  expect(await page.evaluate(() => __game.fx.pyroCount)).toBe(0);
+  // Touching PYRO with a fingertip fires the flame cannons, once per touch
+  await touchConsoleButton(page, 'PYRO');
   expect(await page.evaluate(() => __game.fx.pyroCount)).toBe(1);
   expect(await page.evaluate(() => __game.fx.flames.alive + __game.fx.flames.active)).toBeGreaterThan(0);
-  // Holding a pinch (like holding a pick) presses nothing
-  await pressOn(page, 'fxConsole', byLabel, { hand: true, arg: 'FIREWORKS', hold: 1700 });
-  expect(await page.evaluate(() => __game.fx.fireworkCount)).toBe(0);
-  expect(await page.evaluate(() => __game.pointers.some((p) => p.cursor.visible))).toBe(true);
-  await pressOn(page, 'fxConsole', byLabel, { hand: true, arg: 'FIREWORKS' });
+  await touchConsoleButton(page, 'FIREWORKS');
   expect(await page.evaluate(() => __game.fx.fireworkCount)).toBe(1);
   await expect.poll(() => page.evaluate(() => __game.fx.sky.alive), { timeout: 15000 }).toBeGreaterThan(200); // a shell burst
 
-  // Stage monitor: Pause, Play; Songs opens the music panel, which has its own Close button (no B/Y needed)
+  // Stage monitor by point and pinch: Pause, Play. Pointing shows the ray and cursor.
   await pressOn(page, 'stageMonitor', byLabel, { hand: true, arg: 'Pause' });
   await expect.poll(() => page.evaluate(() => __game.media.paused)).toBe(true);
   await pressOn(page, 'stageMonitor', byLabel, { hand: true, arg: 'Play' });
   await expect.poll(() => page.evaluate(() => __game.media.paused)).toBe(false);
-  await pressOn(page, 'stageMonitor', byLabel, { hand: true, arg: 'Songs' });
-  await expect.poll(() => page.evaluate(() => __game.vrPanel.mesh.visible && __game.vrPanel.mode)).toBe('music');
-  await pressOn(page, 'vrPanel', (b, panel) => b.y === panel.listY, { hand: true }); // First Song
-  await expect.poll(() => page.evaluate(() => __game.music.current && __game.music.current.name), { timeout: 15000 }).toBe('First Song');
-  await pressOn(page, 'vrPanel', byLabel, { hand: true, arg: 'Close' });
-  await expect.poll(() => page.evaluate(() => __game.vrPanel.mesh.visible)).toBe(false);
+  expect(await page.evaluate(() => __game.pointers.some((p) => p.cursor.visible))).toBe(true);
+  // Holding a pinch (like holding a pick) presses nothing
+  const song = await page.evaluate(() => __game.music.current.name);
+  await pressOn(page, 'stageMonitor', byLabel, { hand: true, arg: 'Next song', hold: 1700 });
+  expect(await page.evaluate(() => __game.music.current.name)).toBe(song);
+  expect(await page.evaluate(() => __game.vrPanel.mesh.visible)).toBe(false); // no pop-ups during the show
   expect(errors).toEqual([]);
 });
