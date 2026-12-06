@@ -131,13 +131,14 @@ const glow = (w, h, d, color, x, y, z, parent = scene) => {
   return mesh;
 };
 
-// ----- Lighting: night sky ambience, a shadow-casting key on the performers, colored washes -----
-scene.add(new THREE.HemisphereLight(0x5060a0, 0x14101c, 0.9));
-const moon = new THREE.DirectionalLight(0x8899ff, 0.35);
+// ----- Lighting: dim night ambience, a bright shadow-casting key on the band, saturated colored washes -----
+// Kept contrasty: a low ambient floor so the shadows stay dark, and the key and washes doing the lighting.
+scene.add(new THREE.HemisphereLight(0x4050a0, 0x0a0810, 0.35));
+const moon = new THREE.DirectionalLight(0x8899ff, 0.2);
 moon.position.set(-60, 120, 40);
 scene.add(moon);
 
-const keyLight = new THREE.SpotLight(0xfff2e0, 2500, 0, 0.22, 0.6, 2);
+const keyLight = new THREE.SpotLight(0xfff2e0, 4200, 0, 0.24, 0.35, 2);
 keyLight.position.set(0, 28, STAGE.front + 6);
 keyLight.target.position.set(0, STAGE.h + 1.4, SPOT_Z);
 keyLight.castShadow = true;
@@ -297,7 +298,9 @@ scene.add(ledStrip);
 // Crowd barrier along the stage front
 box(STAGE.w, 1.1, 0.06, 0xb8bcc8, 0, 0.55, STAGE.front + 1.2, { roughness: 0.3, metalness: 0.8 });
 
-// ----- On-stage gear: drum kit, amps, monitors, mic stands -----
+// ----- On-stage gear: drum kit, amps, monitors -----
+// Kit-local layout: the drummer sits on the throne at z -0.95 facing the crowd (+z); his right is -x. Snare between his
+// knees, hi-hat to his left, floor tom to his right, bass drum ahead with the pedal under his right foot.
 const kitZ = SPOT_Z - 4;
 box(3.2, 0.3, 2.4, 0x25222c, 0, STAGE.h + 0.15, kitZ);
 obstacles.push([-1.6, 1.6, kitZ - 1.2, kitZ + 1.2]);
@@ -305,27 +308,50 @@ const kit = new THREE.Group();
 kit.position.set(0, STAGE.h + 0.3, kitZ);
 scene.add(kit);
 const drumMat = new THREE.MeshStandardMaterial({ color: 0xb01830, roughness: 0.3 });
+const drumHeadMat = new THREE.MeshStandardMaterial({ color: 0xe8e4d8, roughness: 0.8 });
 const brass = new THREE.MeshStandardMaterial({ color: 0xd4af37, roughness: 0.25, metalness: 0.8 });
-function drum(r, h, x, y, z, rotX = 0) {
-  const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 20), drumMat);
+const chrome = new THREE.MeshStandardMaterial({ color: 0xc0c4cc, roughness: 0.3, metalness: 0.9 });
+function kitPart(geo, mat, x, y, z, rotX = 0, rotZ = 0) {
+  const m = new THREE.Mesh(geo, mat);
   m.position.set(x, y, z);
-  m.rotation.x = rotX;
+  m.rotation.set(rotX, 0, rotZ);
   m.castShadow = true;
   kit.add(m);
+  return m;
 }
-drum(0.32, 0.4, 0, 0.35, 0.1, Math.PI / 2);   // kick
-drum(0.17, 0.2, -0.3, 0.85, 0.4);              // toms
-drum(0.19, 0.22, 0.3, 0.85, 0.4);
-drum(0.2, 0.24, 0.7, 0.45, 0.5);               // floor tom
-drum(0.18, 0.12, -0.55, 0.6, 0.55);            // snare
-for (const [x, y, z, r] of [[-0.9, 1.25, 0.2, 0.22], [0.9, 1.3, 0.1, 0.25], [-0.9, 0.95, 0.65, 0.16]]) {
-  const cym = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.01, 20), brass);
-  cym.position.set(x, y, z);
-  kit.add(cym);
-  const stand = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, y, 6), brass);
-  stand.position.set(x, y / 2, z);
-  kit.add(stand);
+function drum(r, h, x, y, z, rotX = 0) {
+  const shell = kitPart(new THREE.CylinderGeometry(r, r, h, 20), drumMat, x, y, z, rotX);
+  shell.add(new THREE.Mesh(new THREE.CylinderGeometry(r * 0.97, r * 0.97, 0.004, 20).translate(0, h / 2, 0), drumHeadMat)); // batter head
+  return shell;
 }
+drum(0.3, 0.4, 0, 0.32, 0.12, -Math.PI / 2);   // bass drum, head toward the drummer
+drum(0.15, 0.2, -0.17, 0.85, 0.1, -0.3);       // rack toms, tilted toward him
+drum(0.16, 0.22, 0.19, 0.85, 0.1, -0.3);
+drum(0.2, 0.36, -0.6, 0.32, -0.45);            // floor tom
+drum(0.17, 0.12, 0.12, 0.62, -0.32, -0.12);    // snare
+kitPart(new THREE.CylinderGeometry(0.012, 0.012, 0.56, 6), chrome, 0.12, 0.28, -0.32); // snare stand
+const cymbal = (r, x, y, z, tilt = 0) => {
+  kitPart(new THREE.CylinderGeometry(r, r * 0.9, 0.012, 20), brass, x, y, z, tilt, 0);
+  kitPart(new THREE.CylinderGeometry(0.01, 0.01, y, 6), chrome, x, y / 2, z);
+};
+cymbal(0.17, 0.52, 0.84, -0.3);        // hi-hat (top and bottom)
+kitPart(new THREE.CylinderGeometry(0.17, 0.15, 0.012, 20), brass, 0.52, 0.815, -0.3);
+cymbal(0.23, 0.55, 1.25, 0.15, -0.25); // crash
+cymbal(0.26, -0.65, 1.1, 0.0, -0.2);   // ride
+// throne
+kitPart(new THREE.CylinderGeometry(0.17, 0.17, 0.07, 16), new THREE.MeshStandardMaterial({ color: 0x151515, roughness: 0.6 }), 0, 0.435, -0.95);
+kitPart(new THREE.CylinderGeometry(0.025, 0.04, 0.4, 8), chrome, 0, 0.2, -0.95);
+// pedals: bass drum footboard and beater, hi-hat footboard
+kitPart(new THREE.BoxGeometry(0.09, 0.02, 0.26), chrome, -0.03, 0.03, -0.22, 0.2);
+kitPart(new THREE.BoxGeometry(0.09, 0.02, 0.24), chrome, 0.4, 0.03, -0.32, 0.2);
+const beater = new THREE.Group(); // pivots at the pedal; swings forward into the bass drum head
+beater.position.set(0, 0.06, -0.12);
+kit.add(beater);
+beater.add(new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.26, 6).translate(0, 0.13, 0), chrome));
+const beaterBall = new THREE.Mesh(new THREE.SphereGeometry(0.03, 10, 8), drumHeadMat);
+beaterBall.position.y = 0.27;
+beater.add(beaterBall);
+beater.rotation.x = -0.45;
 for (const sx of [-1, 1]) {
   const ampZ = SPOT_Z - 3;
   box(1.2, 1.6, 0.6, 0x111114, sx * 7, STAGE.h + 0.8, ampZ, { shadow: true });
@@ -334,10 +360,6 @@ for (const sx of [-1, 1]) {
   const monZ = SPOT_Z + 3;
   box(0.7, 0.35, 0.45, 0x111114, sx * 3.6, STAGE.h + 0.18, monZ);
   obstacles.push([sx * 3.6 - 0.35, sx * 3.6 + 0.35, monZ - 0.22, monZ + 0.22]);
-}
-for (const x of [1.0]) { // the red-haired performer's mic (the blue-haired one, you, plays without one)
-  box(0.015, 1.5, 0.015, 0x888888, x, STAGE.h + 0.75, SPOT_Z + 0.5, { metalness: 0.8 });
-  box(0.04, 0.04, 0.12, 0x222222, x, STAGE.h + 1.5, SPOT_Z + 0.45);
 }
 
 // ----- Stage structure: towers, roof truss, speaker hangs, wings -----
@@ -723,8 +745,8 @@ function updateVenue(t, dt) {
   drawBars(rightScreen, t, 160, bands);
   ledMat.color.setHSL((t * 0.1) % 1, 1, 0.3 + 0.25 * e + 0.2 * pulse);
   ribbon.material.color.setHSL((t * 0.05 + 0.5) % 1, 1, 0.3 + 0.2 * e + 0.2 * pulse);
-  fillPink.intensity = 0.5 + 1.2 * e + 1.0 * pulse;
-  fillBlue.intensity = 0.5 + 1.2 * e + 1.0 * pulse;
+  fillPink.intensity = 0.3 + 1.8 * e + 1.8 * pulse;
+  fillBlue.intensity = 0.3 + 1.8 * e + 1.8 * pulse;
   phoneLights.material.opacity = 0.25 + 0.7 * (1 - e) + Math.sin(t * 2) * 0.05;
   lampTime += dt * (0.3 + 1.7 * e);
   const swing = 0.2 + 0.5 * e;
@@ -732,7 +754,7 @@ function updateVenue(t, dt) {
     l.pivot.rotation.x = Math.sin(lampTime * 0.8 + l.phase) * swing;
     l.pivot.rotation.z = Math.cos(lampTime * 0.6 + l.phase) * swing;
     l.beamMat.color.setHSL((l.hue + lampTime * 0.05) % 1, 1, 0.5);
-    l.beamMat.opacity = 0.03 + 0.07 * e + 0.12 * pulse;
+    l.beamMat.opacity = 0.03 + 0.1 * e + 0.18 * pulse;
   }
   crowdUniforms.uTime.value = t;
 }
@@ -756,64 +778,71 @@ function addShape(geometry, color, x, y, z) {
 
 // ---------- Human model (built from primitives, origin at feet) ----------
 // height is in meters (model is authored at 1.75m); longHair adds shoulder-length hair; width narrows the build.
+// Arms bend at the elbow and legs at the knee (userData.joint of each limb). Each rigid segment (torso, head, upper arm,
+// forearm, ...) is merged into one vertex-colored mesh per surface type, so a person costs a handful of draw calls.
+const ARM = { upper: 0.32, lower: 0.3, hand: 0.34 }; // shoulder->elbow, elbow->forearm end, elbow->hand center
+const LEG = { upper: 0.44, lower: 0.41 };            // hip->knee, knee->ankle
+const humanMaterials = {
+  cloth: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7 }),
+  leather: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.35, metalness: 0.1 }),
+  shiny: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.15, metalness: 0.6 }),
+};
 function createHuman({ skin = 0xe0ac86, tee = 0xf2efe6, jacket = 0x16120f, pants = 0x18181b, shoes = 0x111111,
                        hair = 0x1e6fff, longHair = false, height = 1.75, width = 1 } = {}) {
   const human = new THREE.Group();
-  const mat = (color) => new THREE.MeshStandardMaterial({ color, roughness: 0.7 });
-
-  function part(geometry, color, x, y, z, parent = human) {
-    const mesh = new THREE.Mesh(geometry, mat(color));
+  function part(geometry, color, x, y, z, parent = human, surface = 'cloth') {
+    const mesh = new THREE.Mesh(geometry);
+    mesh.userData.color = new THREE.Color(color);
+    mesh.userData.surface = surface;
     mesh.position.set(x, y, z);
-    mesh.castShadow = true;
     parent.add(mesh);
     return mesh;
   }
-
-  // Limbs are pivoted at the joint so they can be rotated (e.g. arm swing).
-  function limb(radius, length, color, x, y, z) {
+  const bones = [human];
+  // A limb pivoted at its root joint (shoulder/hip), bending at userData.joint (elbow/knee)
+  function limb(radius, upper, lower, color, x, y, z, surface) {
     const pivot = new THREE.Group();
     pivot.position.set(x, y, z);
-    part(new THREE.CapsuleGeometry(radius, length - radius * 2, 4, 12), color, 0, -length / 2, 0, pivot);
     human.add(pivot);
+    part(new THREE.CapsuleGeometry(radius, upper - radius * 2, 4, 12), color, 0, -upper / 2, 0, pivot, surface);
+    const joint = new THREE.Group();
+    joint.position.y = -upper;
+    pivot.add(joint);
+    part(new THREE.SphereGeometry(radius, 12, 8), color, 0, 0, 0, joint, surface);
+    part(new THREE.CapsuleGeometry(radius, lower - radius * 2, 4, 12), color, 0, -lower / 2, 0, joint, surface);
+    pivot.userData.joint = joint;
+    bones.push(pivot, joint);
     return pivot;
   }
 
-  // Torso (white tee), neck, head
+  // Torso (white tee)
   part(new THREE.CapsuleGeometry(0.17, 0.35, 4, 16), tee, 0, 1.2, 0).scale.z = 0.65;
-  const neck = part(new THREE.CylinderGeometry(0.05, 0.06, 0.1, 12), skin, 0, 1.52, 0);
-  const head = part(new THREE.SphereGeometry(0.11, 24, 16), skin, 0, 1.65, 0);
+
+  // Neck, head and hair: one group pivoting at the base of the neck (nods; hidden in first person)
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 1.5, 0);
+  human.add(headGroup);
+  bones.push(headGroup);
+  part(new THREE.CylinderGeometry(0.05, 0.06, 0.1, 12), skin, 0, 0.02, 0, headGroup);
+  const head = part(new THREE.SphereGeometry(0.11, 24, 16), skin, 0, 0.15, 0, headGroup);
   head.scale.set(0.9, 1.1, 1);
-  const hairParts = [part(new THREE.SphereGeometry(0.115, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.55), hair, 0, 1.67, -0.01)];
+  part(new THREE.SphereGeometry(0.115, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.55), hair, 0, 0.17, -0.01, headGroup);
   if (longHair) {
-    const back = part(new THREE.CapsuleGeometry(0.11, 0.2, 4, 12), hair, 0, 1.52, -0.075);
-    back.scale.set(1, 1, 0.55);
-    hairParts.push(back);
-    for (const side of [-1, 1]) hairParts.push(part(new THREE.CapsuleGeometry(0.03, 0.14, 4, 8), hair, side * 0.11, 1.57, 0.0)); // front locks
+    part(new THREE.CapsuleGeometry(0.11, 0.2, 4, 12), hair, 0, 0.02, -0.075, headGroup).scale.set(1, 1, 0.55);
+    for (const side of [-1, 1]) part(new THREE.CapsuleGeometry(0.03, 0.14, 4, 8), hair, side * 0.11, 0.07, 0.0, headGroup); // front locks
   }
 
-  // Sunglasses
-  const glassesMat = new THREE.MeshStandardMaterial({ color: 0x050505, roughness: 0.15, metalness: 0.6 });
-  const glassesPart = (geo, x, y, z) => {
-    const m = new THREE.Mesh(geo, glassesMat);
-    m.position.set(x, y, z);
-    head.add(m);
-    return m;
-  };
-  // children of head inherit its (0.9, 1.1, 1) scale, so offsets below are in head-local units
+  // Sunglasses (children of the head inherit its (0.9, 1.1, 1) scale, so offsets are in head-local units)
   for (const side of [-1, 1]) {
-    glassesPart(new THREE.BoxGeometry(0.085, 0.05, 0.012), side * 0.05, 0.015, 0.107);
-    glassesPart(new THREE.BoxGeometry(0.008, 0.008, 0.11), side * 0.105, 0.025, 0.05); // temple arm
+    part(new THREE.BoxGeometry(0.085, 0.05, 0.012), 0x050505, side * 0.05, 0.015, 0.107, head, 'shiny');
+    part(new THREE.BoxGeometry(0.008, 0.008, 0.11), 0x050505, side * 0.105, 0.025, 0.05, head, 'shiny'); // temple arm
   }
-  glassesPart(new THREE.BoxGeometry(0.03, 0.01, 0.012), 0, 0.028, 0.107); // bridge
+  part(new THREE.BoxGeometry(0.03, 0.01, 0.012), 0x050505, 0, 0.028, 0.107, head, 'shiny'); // bridge
 
   // Leather jacket: body, open front showing the tee, collar and lapels
-  const leather = new THREE.MeshStandardMaterial({ color: jacket, roughness: 0.35, metalness: 0.1 });
   const jacketPart = (geo, x, y, z, rx = 0, rz = 0) => {
-    const m = new THREE.Mesh(geo, leather);
-    m.position.set(x, y, z);
+    const m = part(geo, jacket, x, y, z, human, 'leather');
     m.rotation.set(rx, 0, rz);
-    m.castShadow = true;
-    human.add(m);
     return m;
   };
   jacketPart(new THREE.CapsuleGeometry(0.19, 0.3, 4, 16), 0, 1.19, -0.005).scale.z = 0.68;
@@ -821,27 +850,22 @@ function createHuman({ skin = 0xe0ac86, tee = 0xf2efe6, jacket = 0x16120f, pants
   jacketPart(new THREE.BoxGeometry(0.12, 0.3, 0.02), -0.07, 1.33, 0.145, 0, -0.2); // lapels
   jacketPart(new THREE.BoxGeometry(0.12, 0.3, 0.02),  0.07, 1.33, 0.145, 0,  0.2);
   jacketPart(new THREE.BoxGeometry(0.3, 0.05, 0.16), 0, 1.5, 0.0); // collar
-  for (const side of [-1, 1]) { // shoulder snaps
-    part(new THREE.SphereGeometry(0.01, 8, 6), 0xb8b8b8, side * 0.1, 1.46, 0.15);
-  }
+  for (const side of [-1, 1]) part(new THREE.SphereGeometry(0.01, 8, 6), 0xb8b8b8, side * 0.1, 1.46, 0.15, human, 'shiny'); // shoulder snaps
 
-  // Arms (leather sleeves, shoulder pivots) with hands
-  const armL = limb(0.055, 0.62, jacket, -0.26, 1.46, 0);
-  const armR = limb(0.055, 0.62, jacket,  0.26, 1.46, 0);
-  for (const arm of [armL, armR]) {
-    arm.children[0].material = leather;
-    part(new THREE.SphereGeometry(0.045, 12, 8), skin, 0, -0.66, 0, arm);
-  }
+  // Arms (leather sleeves, shoulder pivots, elbows) with hands
+  const armL = limb(0.055, ARM.upper, ARM.lower, jacket, -0.26, 1.46, 0, 'leather');
+  const armR = limb(0.055, ARM.upper, ARM.lower, jacket,  0.26, 1.46, 0, 'leather');
+  for (const arm of [armL, armR]) part(new THREE.SphereGeometry(0.045, 12, 8), skin, 0, -ARM.hand, 0, arm.userData.joint);
 
   // Waist / belt
   part(new THREE.BoxGeometry(0.34, 0.2, 0.2), pants, 0, 0.9, 0);
 
-  // Legs (hip pivots) with feet
-  const legL = limb(0.07, 0.85, pants, -0.09, 0.88, 0);
-  const legR = limb(0.07, 0.85, pants,  0.09, 0.88, 0);
-  for (const leg of [legL, legR]) part(new THREE.BoxGeometry(0.1, 0.06, 0.24), shoes, 0, -0.85, 0.05, leg);
+  // Legs (hip pivots, knees) with feet
+  const legL = limb(0.07, LEG.upper, LEG.lower, pants, -0.09, 0.88, 0);
+  const legR = limb(0.07, LEG.upper, LEG.lower, pants,  0.09, 0.88, 0);
+  for (const leg of [legL, legR]) part(new THREE.BoxGeometry(0.1, 0.06, 0.24), shoes, 0, -LEG.lower, 0.05, leg.userData.joint);
 
-  // Rips: thin patches of skin showing through the front of the jeans (w, h, y, x offset)
+  // Rips: thin patches of skin showing through the front of the jeans (w, h, y below the hip, x offset)
   const rips = [
     [legL, 0.06, 0.1, -0.47, 0],       // blown-out knee
     [legL, 0.045, 0.012, -0.55, 0.01], // frayed slits below the knee
@@ -851,23 +875,304 @@ function createHuman({ skin = 0xe0ac86, tee = 0xf2efe6, jacket = 0x16120f, pants
     [legR, 0.05, 0.012, -0.33, -0.01],
     [legR, 0.04, 0.012, -0.65, 0.01],  // shin slit
   ];
-  for (const [leg, w, h, y, x] of rips) part(new THREE.BoxGeometry(w, h, 0.01), skin, x, y, 0.062, leg);
+  for (const [leg, w, h, y, x] of rips) {
+    const onShin = y < -LEG.upper;
+    part(new THREE.BoxGeometry(w, h, 0.01), skin, x, onShin ? y + LEG.upper : y, 0.072, onShin ? leg.userData.joint : leg);
+  }
 
-  human.userData = { armL, armR, legL, legR, headParts: [neck, head, ...hairParts] }; // head parts get hidden in first person
+  mergeBodyParts(human, bones);
+  human.userData = { armL, armR, legL, legR, head: headGroup, headParts: [headGroup] }; // head parts get hidden in first person
   human.scale.set(width * height / 1.75, height / 1.75, width * height / 1.75);
   return human;
 }
 
-// The pair performs center stage, facing the crowd
+// Merge each bone's own meshes (not those under another bone) into one vertex-colored mesh per surface type
+function mergeBodyParts(root, bones) {
+  root.updateMatrixWorld(true);
+  const boneSet = new Set(bones), _inv = new THREE.Matrix4(), _rel = new THREE.Matrix4();
+  for (const bone of bones) {
+    const meshes = [];
+    const collect = (obj) => {
+      for (const child of obj.children) {
+        if (boneSet.has(child)) continue;
+        if (child.isMesh) meshes.push(child);
+        collect(child);
+      }
+    };
+    collect(bone);
+    if (!meshes.length) continue;
+    _inv.copy(bone.matrixWorld).invert();
+    const bySurface = {};
+    for (const mesh of meshes) {
+      const geo = mesh.geometry.clone().applyMatrix4(_rel.multiplyMatrices(_inv, mesh.matrixWorld));
+      geo.deleteAttribute('uv');
+      const c = mesh.userData.color, n = geo.attributes.position.count, colors = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) colors.set([c.r, c.g, c.b], i * 3);
+      geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      (bySurface[mesh.userData.surface] ||= []).push(geo);
+      mesh.geometry.dispose();
+    }
+    for (const mesh of meshes) mesh.parent.remove(mesh);
+    for (const [surface, geos] of Object.entries(bySurface)) {
+      const merged = new THREE.Mesh(mergeGeometries(geos), humanMaterials[surface]);
+      merged.castShadow = true;
+      bone.add(merged);
+    }
+  }
+}
+
+// Two-bone IK: bend a limb so its end (hand center / ankle) reaches `target` (in the person's local space), with the
+// elbow or knee bending toward `pole`
+const _ikD = new THREE.Vector3(), _ikP = new THREE.Vector3(), _ikU = new THREE.Vector3(), _ikL = new THREE.Vector3();
+const _ikDown = new THREE.Vector3(0, -1, 0), _ikQ = new THREE.Quaternion(), _ikQ2 = new THREE.Quaternion();
+function reach(limbPivot, upper, lower, target, pole) {
+  _ikD.copy(target).sub(limbPivot.position);
+  const dist = THREE.MathUtils.clamp(_ikD.length(), Math.abs(upper - lower) + 0.02, upper + lower - 1e-3);
+  _ikD.normalize();
+  const cosA = THREE.MathUtils.clamp((upper * upper + dist * dist - lower * lower) / (2 * upper * dist), -1, 1);
+  _ikP.copy(pole).addScaledVector(_ikD, -pole.dot(_ikD)).normalize();
+  _ikU.copy(_ikD).multiplyScalar(cosA).addScaledVector(_ikP, Math.sqrt(1 - cosA * cosA));
+  _ikL.copy(_ikD).multiplyScalar(dist).addScaledVector(_ikU, -upper).normalize();
+  limbPivot.quaternion.setFromUnitVectors(_ikDown, _ikU);
+  _ikQ2.setFromUnitVectors(_ikDown, _ikL);
+  limbPivot.userData.joint.quaternion.copy(_ikQ.copy(limbPivot.quaternion).invert().multiply(_ikQ2));
+}
+const reachArm = (arm, target, pole) => reach(arm, ARM.upper, ARM.hand, target, pole);
+const reachLeg = (leg, target, pole) => reach(leg, LEG.upper, LEG.lower, target, pole);
+
+// You (the guitarist) stage left of center, the singer front and center
 const human = createHuman();
-human.position.set(-0.9, STAGE.h, SPOT_Z);
+human.position.set(-2.2, STAGE.h, SPOT_Z);
 human.lookAt(human.position.x, STAGE.h, 3);
 scene.add(human);
 
 const woman = createHuman({ hair: 0xc4161c, longHair: true, height: 1.63, width: 0.92 });
-woman.position.set(0.9, STAGE.h, SPOT_Z);
+woman.position.set(0, STAGE.h, STAGE.front - 1.6);
 woman.lookAt(woman.position.x, STAGE.h, 3);
 scene.add(woman);
+
+// ---------- The band: drummer, singer and bassist ----------
+// They play while a song plays, in time with the tempo measured from the music (mood.beat, see the tempo tracker), and
+// idle between songs. band.play eases 0 (idle) .. 1 (playing) so they settle into and out of it.
+const band = { play: 0 };
+const frac = (x) => x - Math.floor(x);
+const smooth01 = (x) => { x = THREE.MathUtils.clamp(x, 0, 1); return x * x * (3 - 2 * x); };
+// One stroke cycle p (0..1): hit at p = 0, rebound up, hold, come down for the next hit. 0 = down, 1 = up.
+const stroke = (p) => (p < 0.3 ? smooth01(p / 0.3) : p < 0.75 ? 1 : smooth01((1 - p) / 0.25));
+const _bv = new THREE.Vector3(), _bv2 = new THREE.Vector3(), _bv3 = new THREE.Vector3();
+const KNEES_FORWARD = new THREE.Vector3(0, 0.15, 1);
+
+// Standing with the feet planted, knees dipping by `drop` (meters, the person's own scale)
+function standOn(person, drop, spread = 0.1) {
+  const { legL, legR } = person.userData;
+  reachLeg(legL, _bv.set(-spread, 0.03 + drop, 0), KNEES_FORWARD);
+  reachLeg(legR, _bv.set(spread, 0.03 + drop, 0), KNEES_FORWARD);
+  person.position.y = STAGE.h - drop * person.scale.y;
+}
+
+// ----- Drummer: sits on a throne behind the kit (kit-local z -0.95), facing the crowd. His right hand plays the
+// snare (beats 2 and 4), his left the hi-hat (eighth notes), his right foot the bass drum (beats 1 and 3). -----
+const DRUMMER_AT = new THREE.Vector3(0, -0.38, -0.95); // in the kit; hips just above the throne
+const drummer = createHuman({ hair: 0x22c55e, tee: 0x111111, jacket: 0x2a2a2a, skin: 0xc68642 });
+drummer.position.copy(DRUMMER_AT);
+kit.add(drummer);
+const kitToDrummer = (x, y, z) => new THREE.Vector3(x, y, z).sub(DRUMMER_AT); // kit-local -> drummer-local
+const stickGeo = new THREE.CylinderGeometry(0.007, 0.011, 0.42, 6).translate(0, 0.13, 0); // held 8cm from the butt
+const stickMat = new THREE.MeshStandardMaterial({ color: 0xd9b98a, roughness: 0.6 });
+const STICK = 0.34; // hand to tip
+function drumHand(arm, hit, toHand, pole) {
+  const stick = new THREE.Mesh(stickGeo, stickMat);
+  drummer.add(stick);
+  const dir = toHand.clone().normalize();
+  return { arm, stick, hit, rest: hit.clone().addScaledVector(dir, STICK), back: dir.clone().negate(), pole };
+}
+const drumHands = {
+  snare: drumHand(drummer.userData.armL, kitToDrummer(0.1, 0.69, -0.42), new THREE.Vector3(-0.25, 0.35, -0.9), new THREE.Vector3(-1, -0.6, -0.3)),
+  hat: drumHand(drummer.userData.armR, kitToDrummer(0.45, 0.85, -0.38), new THREE.Vector3(-0.2, 0.3, -0.93), new THREE.Vector3(1, -0.6, -0.3)),
+};
+const DRUM_FEET = { kick: kitToDrummer(-0.03, 0.07, -0.3), hat: kitToDrummer(0.4, 0.07, -0.38) };
+// Idle: hands resting on the thighs, sticks pointing ahead
+const DRUM_IDLE = { snare: new THREE.Vector3(-0.15, 0.98, 0.32), hat: new THREE.Vector3(0.15, 0.98, 0.32) };
+const _up3 = new THREE.Vector3(0, 1, 0);
+
+function updateDrummer(t) {
+  const w = band.play, e = mood.excite, b = mood.beat, power = 0.55 + 0.45 * e;
+  const lifts = {
+    snare: stroke(frac((b - 1) / 2)) * power,              // beats 2 and 4
+    hat: (0.5 - 0.5 * Math.cos(frac(b * 2) * Math.PI * 2)) * 0.6 * power, // every eighth note
+  };
+  for (const [name, h] of Object.entries(drumHands)) {
+    const lift = lifts[name];
+    // playing: the hand rises a little and the stick tips up; on the hit the tip lands on the drum
+    const hand = _bv.copy(h.rest).addScaledVector(_up3, 0.05 * lift);
+    const dir = _bv2.copy(h.back).addScaledVector(_up3, 1.5 * lift).normalize();
+    // idle: on the thigh, stick pointing forward
+    const idle = DRUM_IDLE[name];
+    hand.lerpVectors(idle, hand, w);
+    dir.lerpVectors(_bv3.set(idle.x * 0.6, 0.15, 1).normalize(), dir, w).normalize();
+    reachArm(h.arm, hand, h.pole);
+    h.stick.position.copy(hand);
+    h.stick.quaternion.setFromUnitVectors(_up3, dir);
+  }
+  // bass drum: the foot presses on beats 1 and 3, the beater swings into the head
+  const kp = frac(b / 2), press = w * (kp < 0.12 ? 1 - kp / 0.12 : kp > 0.9 ? (kp - 0.9) / 0.1 : 0);
+  reachLeg(drummer.userData.legL, _bv.copy(DRUM_FEET.kick).add(_bv2.set(0, 0.045 * (1 - press) * w, -0.08 * (1 - w))), KNEES_FORWARD);
+  reachLeg(drummer.userData.legR, _bv.copy(DRUM_FEET.hat).add(_bv2.set(0, 0.025 * stroke(frac(b)) * w * e, -0.06 * (1 - w))), KNEES_FORWARD);
+  beater.rotation.x = THREE.MathUtils.lerp(-0.45, 0.1, press);
+  // head: nods on the beat, looks around between songs
+  const nod = 1 - stroke(frac(b));
+  drummer.userData.head.rotation.set((0.05 + 0.12 * e) * nod * w, 0.35 * Math.sin(t * 0.3) * (1 - w), 0);
+}
+
+// ----- Singer (the red-haired performer): front and center with a handheld mic -----
+const mic = new THREE.Group();
+{
+  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.012, 0.17, 10).translate(0, 0.035, 0), new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.4 }));
+  const grille = new THREE.Mesh(new THREE.SphereGeometry(0.028, 12, 8), new THREE.MeshStandardMaterial({ color: 0xb8bcc8, roughness: 0.3, metalness: 0.8 }));
+  grille.position.y = 0.14;
+  mic.add(handle, grille);
+  woman.add(mic);
+}
+const SINGER = {
+  micSing: new THREE.Vector3(-0.05, 1.47, 0.2), micIdle: new THREE.Vector3(-0.27, 0.86, 0.07),
+  mouth: new THREE.Vector3(-0.01, 1.6, 0.13), freeIdle: new THREE.Vector3(0.28, 0.85, 0.05),
+  poleMic: new THREE.Vector3(-0.7, -1, 0), poleFree: new THREE.Vector3(0.6, -1, -0.2),
+};
+function updateSinger(t) {
+  const { armL, armR, head } = woman.userData, w = band.play, e = mood.excite, b = mood.beat;
+  const onBeat = 1 - stroke(frac(b));
+  // turns to sing to different parts of the crowd over two bars; dips on the beat, more when it's loud
+  woman.rotation.y = 0.35 * Math.sin(b * Math.PI / 8) * w + 0.08 * Math.sin(t * 0.4) * (1 - w);
+  standOn(woman, (0.012 + 0.045 * e) * onBeat * w, 0.11);
+  head.rotation.set((-0.12 * e + 0.08 * e * onBeat) * w, 0, 0.05 * Math.sin(t * 0.7) * (1 - w));
+  // mic hand: at her mouth while singing, down by her side between songs
+  const hand = _bv.lerpVectors(SINGER.micIdle, SINGER.micSing, w);
+  reachArm(armL, hand, SINGER.poleMic);
+  mic.position.copy(hand);
+  _bv2.copy(SINGER.mouth).sub(hand).normalize().lerp(_bv3.set(0.1, -0.4, 1).normalize(), 1 - w).normalize();
+  mic.quaternion.setFromUnitVectors(_up3, _bv2);
+  // free hand: reaching out to the crowd, raised and pumping in the loud parts
+  const dir = _bv2.set(0.45 + 0.3 * Math.sin(b * Math.PI / 4), -0.45 + 0.9 * e + 0.25 * e * onBeat, 0.75).normalize();
+  const out = _bv3.copy(armR.position).addScaledVector(dir, 0.6).lerp(SINGER.freeIdle, 1 - w);
+  out.x += Math.sin(t * 1.1) * 0.02 * (1 - w);
+  reachArm(armR, out, SINGER.poleFree);
+}
+
+// ----- Bassist: stage right, a four-string bass on a strap -----
+const bassist = createHuman({ hair: 0xf2e6c2, tee: 0x1c1c1c, jacket: 0x3b2618, skin: 0x8d5524, height: 1.82 });
+bassist.position.set(2.4, STAGE.h, SPOT_Z);
+bassist.lookAt(1.8, STAGE.h, SPOT_Z + 3); // turned a little toward the middle of the stage
+scene.add(bassist);
+const bass = new THREE.Group(); // local +x runs up the neck, +z out of the strings
+{
+  const bodyMat = new THREE.MeshStandardMaterial({ color: 0x0f4c81, roughness: 0.25, metalness: 0.2 });
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0x6b4423, roughness: 0.6 });
+  const darkMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.5 });
+  const silver = new THREE.MeshStandardMaterial({ color: 0xcfd3da, roughness: 0.3, metalness: 0.9 });
+  const add = (geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; bass.add(m); return m; };
+  const bout = (r) => new THREE.CylinderGeometry(r, r, 0.045, 24).rotateX(Math.PI / 2);
+  add(bout(0.17), bodyMat, -0.1, 0, 0);    // lower bout
+  add(bout(0.13), bodyMat, 0.08, 0.01, 0); // upper bout
+  add(new THREE.BoxGeometry(0.1, 0.06, 0.046), bodyMat, 0.14, 0.07, 0); // upper horn
+  add(new THREE.BoxGeometry(0.7, 0.055, 0.03), woodMat, 0.48, 0, 0.012);  // neck
+  add(new THREE.BoxGeometry(0.17, 0.085, 0.02), woodMat, 0.9, 0.012, 0.005); // headstock
+  for (let i = 0; i < 4; i++) add(new THREE.CylinderGeometry(0.008, 0.008, 0.03, 6).rotateX(Math.PI / 2), silver, 0.85 + i * 0.035, 0.05, 0.005); // tuners
+  add(new THREE.BoxGeometry(0.03, 0.08, 0.012), darkMat, -0.05, 0, 0.028); // pickups
+  add(new THREE.BoxGeometry(0.03, 0.08, 0.012), darkMat, -0.15, 0, 0.028);
+  add(new THREE.BoxGeometry(0.04, 0.07, 0.01), silver, -0.22, 0, 0.027);   // bridge
+  for (let i = 0; i < 4; i++) add(new THREE.BoxGeometry(1.06, 0.003, 0.003), silver, 0.3, -0.018 + i * 0.012, 0.032); // strings
+  // held across the hips, neck rising to his left, face tilted up a little
+  const X = new THREE.Vector3(1, 0.38, 0.1).normalize(), Y = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 0.25, 1).normalize(), X).normalize();
+  bass.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(X, Y, new THREE.Vector3().crossVectors(X, Y)));
+  bass.position.set(-0.06, 0.99, 0.18);
+  bassist.add(bass);
+  bass.updateMatrix();
+  // strap: from the neck heel over his left shoulder
+  const heel = new THREE.Vector3(0.16, 0.05, -0.03).applyMatrix4(bass.matrix), shoulder = new THREE.Vector3(0.17, 1.48, 0.1);
+  const strap = new THREE.Mesh(new THREE.BoxGeometry(0.05, heel.distanceTo(shoulder), 0.008), darkMat);
+  strap.position.copy(heel).add(shoulder).multiplyScalar(0.5);
+  strap.quaternion.setFromUnitVectors(_up3, shoulder.clone().sub(heel).normalize());
+  bassist.add(strap);
+}
+const bassPoint = (x, y, z) => _bv.set(x, y, z).applyMatrix4(bass.matrix); // bass-local -> bassist-local
+const FRETS = [0.52, 0.52, 0.6, 0.6, 0.45, 0.45, 0.6, 0.68]; // where the fretting hand sits, beat by beat over two bars
+function updateBassist(t) {
+  const { armL, armR, head } = bassist.userData, w = band.play, e = mood.excite, b = mood.beat;
+  const onBeat = 1 - stroke(frac(b));
+  standOn(bassist, (0.01 + 0.05 * e) * onBeat * w, 0.13);
+  bassist.rotation.y = -0.2 + (0.08 * Math.sin(b * Math.PI / 4)) * w + 0.04 * Math.sin(t * 0.35) * (1 - w);
+  head.rotation.set(((0.05 + 0.18 * e) * onBeat - 0.05) * w + 0.1 * (1 - w), 0, 0);
+  // plucking hand: fingers pull across the strings on every eighth note
+  const p = frac(b * 2);
+  reachArm(armL, bassPoint(-0.03, 0.018 * Math.cos(p * Math.PI * 2) * w, 0.06 + 0.012 * stroke(p) * w), new THREE.Vector3(-1, -0.3, -0.6));
+  // fretting hand: slides between positions on the beat
+  const i = Math.floor(b), f = smooth01(frac(b) / 0.2);
+  const fret = THREE.MathUtils.lerp(0.55, THREE.MathUtils.lerp(FRETS[(i + 7) % 8], FRETS[i % 8], f), w);
+  reachArm(armR, bassPoint(fret, -0.045, -0.03), new THREE.Vector3(0.4, -1, -0.2));
+}
+
+// ----- Crowd surfers: two fans in sunglasses, passed over the crowd toward the stage, only in the intense parts -----
+const surfers = [
+  { tee: 0xf1c40f, jacket: 0x1b2a44, hair: 0x6a4a2a, skin: 0xf1c27d },
+  { tee: 0xe84393, jacket: 0x222222, hair: 0xd9b36b, skin: 0xe0ac69, longHair: true, height: 1.68, width: 0.92 },
+].map((look, i) => {
+  const outer = new THREE.Group();
+  const body = createHuman(look);
+  body.rotation.x = -Math.PI / 2; // lying face up, head toward local -z (the way they travel)
+  body.position.set(0, 0.13, 0.88);
+  outer.add(body);
+  outer.visible = false;
+  scene.add(outer);
+  return { outer, body, state: 'off', timer: 1 + i * 4, rise: 0, x: 0, z: 0, toX: 0, toZ: 0, phase: i * 2.1 };
+});
+const surf = { intense: false };
+function updateSurfers(dt, t) {
+  if (lobby.active) return; // the lobby restores what it hid; don't fight it
+  const e = mood.excite;
+  if (mood.playing && e > 0.6) surf.intense = true;
+  else if (!mood.playing || e < 0.45) surf.intense = false;
+  for (const s of surfers) {
+    s.timer -= dt;
+    if (s.state === 'off') {
+      if (!surf.intense || s.timer > 0) continue;
+      // hoisted up somewhere in the crowd, then passed toward the stage
+      s.state = 'up';
+      s.rise = 0;
+      s.x = (Math.random() * 2 - 1) * 12;
+      s.z = STAGE.front + 16 + Math.random() * 10;
+      s.toX = s.x * 0.5 + (Math.random() * 2 - 1) * 3;
+      s.toZ = STAGE.front + 3.3;
+      s.outer.visible = true;
+    }
+    if (s.state === 'up') {
+      s.rise = Math.min(1, s.rise + dt / 1.2);
+      const dx = s.toX - s.x, dz = s.toZ - s.z, d = Math.hypot(dx, dz), step = Math.min(d, (0.6 + 0.6 * e) * dt);
+      if (d > 0.01) { s.x += (dx / d) * step; s.z += (dz / d) * step; }
+      s.x += Math.sin(t * 0.7 + s.phase) * 0.4 * dt; // wobbling as hands pass them along
+      if (!surf.intense || d < 0.3) s.state = 'down'; // the song calmed down, or security caught them at the barrier
+    } else if (s.state === 'down') {
+      s.rise = Math.max(0, s.rise - dt / 1.0);
+      if (s.rise === 0) { s.state = 'off'; s.outer.visible = false; s.timer = 1.5 + Math.random() * 3; continue; }
+    }
+    const k = smooth01(s.rise);
+    s.outer.position.set(s.x, 0.9 + 1.25 * k + Math.sin(t * 5 + s.phase) * 0.05 * k, s.z);
+    s.outer.rotation.set(Math.sin(t * 1.7 + s.phase) * 0.06, Math.sin(t * 0.5 + s.phase) * 0.3, Math.sin(t * 2.3 + s.phase) * 0.15);
+    // arms up and waving, legs kicking
+    const { armL, armR, legL, legR } = s.body.userData, wave = Math.sin(t * 4 + s.phase);
+    reachArm(armL, _bv.set(-0.5, 1.8, 0.25 + 0.15 * wave), _bv2.set(-1, 0, -0.3));
+    reachArm(armR, _bv.set(0.5, 1.8, 0.25 - 0.15 * wave), _bv2.set(1, 0, -0.3));
+    reachLeg(legL, _bv.set(-0.16, 0.12 + 0.08 * Math.sin(t * 3 + s.phase), 0.15), KNEES_FORWARD);
+    reachLeg(legR, _bv.set(0.16, 0.12 - 0.08 * Math.sin(t * 3 + s.phase), 0.15), KNEES_FORWARD);
+  }
+}
+
+function updateBand(dt, t) {
+  band.play += ((mood.playing ? 1 : 0) - band.play) * (1 - Math.exp(-dt * 3));
+  updateDrummer(t);
+  updateSinger(t);
+  updateBassist(t);
+  updateSurfers(dt, t);
+}
 
 // ---------- Controllers ----------
 const raycaster = new THREE.Raycaster();
@@ -890,6 +1195,10 @@ function onSelectStart(event) {
   if (vrPanel.mesh.visible) {
     const panelHit = raycaster.intersectObject(vrPanel.mesh, false)[0];
     if (panelHit) { vrPanel.press(panelHit.uv); return; }
+  }
+  if (stageMonitor.group.visible) {
+    const monitorHit = raycaster.intersectObject(stageMonitor.mesh, false)[0];
+    if (monitorHit) { stageMonitor.press(monitorHit.uv); return; }
   }
   const hit = raycaster.intersectObjects(interactables, false)[0];
   if (hit) hit.object.material.color.setHex(Math.random() * 0xffffff);
@@ -990,6 +1299,7 @@ function buildAudioGraph() {
   music.analyser.fftSize = 2048;
   music.analyser.smoothingTimeConstant = 0.5;
   source.connect(music.analyser);
+  startTempoTracker(ctx, source);
 }
 
 // ----- Crowd sounds: recorded samples from sounds/crowd/ -----
@@ -1002,7 +1312,7 @@ const CROWD_FADE = 2.5; // seconds: the start cheer handing over to the loop, an
 const crowdNoise = {
   buffers: {}, bus: null, loop: null, startShot: null, lastEvent: null,
   level: 0, swell: 0, slowExcite: 0.3,
-  volume: 0.45, // overall crowd loudness (the cheer loop sits ~10dB under the music in loud parts, heard from the stage)
+  volume: 0.635, // overall crowd loudness (the cheer loop sits ~7dB under the music in loud parts, heard from the stage)
 };
 const crowdSamplesLoaded = (async () => {
   for (const [key, file] of Object.entries(CROWD_SAMPLES)) {
@@ -1105,6 +1415,153 @@ function updateSpeakerDelays() {
   }
 }
 
+// ----- Tempo tracker: finds the song's beat in real time, on the audio thread -----
+// Every 10ms it measures how sharply the energy rises in the bass (kick drums) and the highs (snares, hats). Twice a
+// second it autocorrelates the last 8 seconds of that onset envelope to find the beat period (55-190 bpm, preferring
+// tempos near 120), finds where the beats fall (phase), and checks whether the kick lands on even or odd beats so the
+// clock's beats 1 and 3 are the kicks and 2 and 4 the snares. updateMood locks the beat clock (mood.beat) to it.
+const TEMPO_WORKLET = `
+class TempoTracker extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.hop = Math.round(sampleRate / 100);
+    this.rate = sampleRate / this.hop;
+    this.len = Math.round(this.rate * 8);
+    this.env = new Float32Array(this.len); this.low = new Float32Array(this.len); this.high = new Float32Array(this.len);
+    this.tmp = new Float32Array(this.len); this.ac = new Float32Array(Math.round(this.rate * 60 / 55) * 2 + 4);
+    this.aLow = 1 - Math.exp(-2 * Math.PI * 150 / sampleRate);
+    this.aHigh = 1 - Math.exp(-2 * Math.PI * 2500 / sampleRate);
+    this.reset();
+    this.port.onmessage = (e) => { if (e.data === 'reset') this.reset(); };
+  }
+  reset() {
+    this.env.fill(0); this.low.fill(0); this.high.fill(0);
+    this.n = 0; this.count = 0; this.lp = 0; this.lp2 = 0; this.eLow = 0; this.eHigh = 0;
+    this.pLow = -10; this.pHigh = -10; this.bpm = 0; this.candidate = 0; this.candidateHits = 0;
+  }
+  process(inputs) {
+    const input = inputs[0];
+    if (!input || !input.length) return true;
+    const a = input[0], b = input[1] || input[0];
+    for (let i = 0; i < a.length; i++) {
+      const s = 0.5 * (a[i] + b[i]);
+      this.lp += this.aLow * (s - this.lp);
+      this.lp2 += this.aHigh * (s - this.lp2);
+      const hi = s - this.lp2;
+      this.eLow += this.lp * this.lp;
+      this.eHigh += hi * hi;
+      if (++this.count >= this.hop) this.frame((currentFrame + i) / sampleRate);
+    }
+    return true;
+  }
+  frame(time) {
+    const l = Math.log10(1e-9 + this.eLow / this.hop), h = Math.log10(1e-9 + this.eHigh / this.hop);
+    const dl = Math.max(0, l - this.pLow), dh = Math.max(0, h - this.pHigh);
+    this.pLow = l; this.pHigh = h;
+    const k = this.n % this.len;
+    this.low[k] = dl; this.high[k] = dh; this.env[k] = dl + dh;
+    this.n++; this.count = 0; this.eLow = 0; this.eHigh = 0;
+    this.time = time;
+    if (this.n % 50 === 0 && this.n >= this.rate * 4) this.estimate();
+  }
+  at(arr, back) { return arr[((this.n - 1 - back) % this.len + this.len) % this.len]; } // 'back' frames ago
+  estimate() {
+    const N = Math.min(this.n, this.len), o = this.tmp;
+    let mean = 0;
+    for (let i = 0; i < N; i++) mean += (o[i] = this.at(this.env, N - 1 - i));
+    mean /= N;
+    let energy = 0;
+    for (let i = 0; i < N; i++) { o[i] -= mean; energy += o[i] * o[i]; }
+    if (energy < 1e-6) return;
+    const minLag = Math.floor(this.rate * 60 / 190), maxLag = Math.ceil(this.rate * 60 / 55);
+    const ac = this.ac, top = Math.min(maxLag * 2 + 2, N - 1);
+    for (let L = 1; L <= top; L++) {
+      let s = 0;
+      for (let i = L; i < N; i++) s += o[i] * o[i - L];
+      ac[L] = s / (N - L);
+    }
+    // a beat period also lines up at twice the period; prefer tempos near 120 bpm (log-normal, about an octave wide)
+    const score = (L) => {
+      const bpm = 60 * this.rate / L, prior = Math.exp(-0.5 * Math.pow(Math.log2(bpm / 120) / 0.8, 2));
+      return (ac[L] + 0.5 * (ac[2 * L] || 0)) * prior;
+    };
+    let best = minLag, bestScore = -Infinity;
+    for (let L = minLag; L <= maxLag; L++) { const s = score(L); if (s > bestScore) { bestScore = s; best = L; } }
+    // stay on the current tempo while it still fits nearly as well (songs drift between half time, double time and
+    // triplet feels, and the band shouldn't jump between them)
+    if (this.bpm) {
+      const Lc = 60 * this.rate / this.bpm;
+      let near = 0, nearScore = -Infinity;
+      for (let L = Math.max(minLag, Math.floor(Lc * 0.96)); L <= Math.min(maxLag, Math.ceil(Lc * 1.04)); L++) { const s = score(L); if (s > nearScore) { nearScore = s; near = L; } }
+      if (near && nearScore >= 0.7 * bestScore) { best = near; bestScore = nearScore; }
+    }
+    const s0 = score(best - 1), s2 = score(best + 1), den = s0 - 2 * bestScore + s2;
+    const lag = best + (den < 0 ? 0.5 * (s0 - s2) / den : 0);
+    const confidence = bestScore / (energy / N);
+    if (confidence < 0.1) return;
+    const bpm = 60 * this.rate / lag;
+    // keep a steady tempo unless a different one shows up twice in a row
+    if (!this.bpm || Math.abs(bpm / this.bpm - 1) < 0.04) this.bpm = this.bpm ? this.bpm + 0.3 * (bpm - this.bpm) : bpm;
+    else if (Math.abs(bpm / this.candidate - 1) < 0.04 && ++this.candidateHits >= 3) { this.bpm = bpm; this.candidateHits = 0; }
+    else if (Math.abs(bpm / this.candidate - 1) >= 0.04) { this.candidate = bpm; this.candidateHits = 1; }
+    // phase: the offset whose comb of beats (going back in time) collects the most onset energy, recent beats counting more
+    const P = 60 * this.rate / this.bpm, beats = Math.floor((N - 3) / P);
+    let bestPhase = 0, bestSum = -Infinity;
+    for (let ph = 0; ph < P; ph++) {
+      let s = 0;
+      for (let j = 0; j < beats; j++) {
+        const back = Math.round(ph + j * P);
+        if (back + 1 >= N) break;
+        s += (this.at(this.env, back) + 0.5 * this.at(this.env, back + 1) + 0.5 * (back > 0 ? this.at(this.env, back - 1) : 0)) * (1 - j / (beats + 2));
+      }
+      if (s > bestSum) { bestSum = s; bestPhase = ph; }
+    }
+    // kicks on even or odd beats (counting back from the latest beat as 0)? Compare bass vs treble onsets on each
+    let kick = 0;
+    for (let j = 0; j < beats; j++) {
+      const back = Math.round(bestPhase + j * P);
+      if (back + 1 >= N) break;
+      const d = (this.at(this.low, back) + this.at(this.low, back + 1)) - (this.at(this.high, back) + this.at(this.high, back + 1));
+      kick += j % 2 ? -d : d;
+    }
+    this.port.postMessage({ bpm: this.bpm, lastBeat: this.time - bestPhase / this.rate, kickOnLast: kick, confidence });
+  }
+}
+registerProcessor('tempo-tracker', TempoTracker);
+`;
+const tempo = { node: null, bpm: 0, lastBeat: 0, kickOnLast: 0, confidence: 0, updated: -1, parity: 0, shift: 0 };
+// Audio being heard now, in AudioContext time (behind what is being processed by the output latency and the travel
+// time from the stage speakers)
+const heardTime = () => listener.context.currentTime - (listener.context.outputLatency || 0.03) - 0.03;
+// Each estimate: evidence on whether the kicks fall on the clock's even beats (1 and 3) or odd ones. Once it clearly
+// says odd, the clock slides one beat over (tempo.shift, applied gradually in lockBeatClock).
+function onTempoEstimate(data) {
+  Object.assign(tempo, data, { updated: listener.context.currentTime });
+  const lastIndex = Math.round(mood.beat + tempo.shift - (heardTime() - tempo.lastBeat) * tempo.bpm / 60);
+  const evenKick = (((lastIndex % 2) + 2) % 2 === 0) === (data.kickOnLast > 0);
+  tempo.parity = THREE.MathUtils.clamp(tempo.parity + (evenKick ? 1 : -1) * Math.min(Math.abs(data.kickOnLast), 2), -8, 8);
+  if (tempo.parity <= -6) { tempo.shift += 1; tempo.parity = 0; }
+}
+async function startTempoTracker(ctx, source) {
+  try {
+    const url = URL.createObjectURL(new Blob([TEMPO_WORKLET], { type: 'application/javascript' }));
+    await ctx.audioWorklet.addModule(url);
+    tempo.node = new AudioWorkletNode(ctx, 'tempo-tracker', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+    tempo.node.port.onmessage = (e) => onTempoEstimate(e.data);
+    const sink = ctx.createGain(); // silent: keeps the node pulled by the audio graph
+    sink.gain.value = 0;
+    source.connect(tempo.node).connect(sink).connect(ctx.destination);
+  } catch (e) {
+    tempo.node = null; // no AudioWorklet: the beat clock falls back to following onsets
+  }
+}
+function resetTempo() {
+  tempo.bpm = 0;
+  tempo.updated = -1;
+  tempo.parity = tempo.shift = 0;
+  if (tempo.node) tempo.node.port.postMessage('reset');
+}
+
 // ----- Library (IndexedDB) -----
 const libraryDB = new Promise((resolve, reject) => {
   const req = indexedDB.open('stadium-music', 1);
@@ -1185,6 +1642,7 @@ function playSong(song) {
   music.current = song;
   media.src = song.bundled ? song.url : music.url;
   music.newSong = true;
+  resetTempo();
   return startPlayback();
 }
 function togglePause() {
@@ -1244,8 +1702,10 @@ function updateMood(dt, t) {
     prevSpectrum.set(spectrum);
     if (flux > mood.fluxAvg * 1.5 && flux > 300 && t - mood.lastOnset > 0.2) {
       const gap = t - mood.lastOnset;
-      if (gap > 0.33 && gap < 1.0) mood.bpm += (60 / gap - mood.bpm) * 0.15; // follow the tempo (60-180 bpm)
-      mood.beat -= (mood.beat - Math.round(mood.beat)) * 0.3;               // pull the beat clock onto the hit
+      if (!tempo.bpm) { // until the tempo tracker has a lock: follow the gaps between hits and pull the clock onto them
+        if (gap > 0.33 && gap < 1.0) mood.bpm += (60 / gap - mood.bpm) * 0.15;
+        mood.beat -= (mood.beat - Math.round(mood.beat)) * 0.3;
+      }
       mood.lastOnset = t;
       mood.onsets.push(t);
       mood.beatPulse = 1;
@@ -1261,11 +1721,23 @@ function updateMood(dt, t) {
   const rate = target > mood.excite ? 1.2 : 0.5; // crowds get excited faster than they calm down
   mood.excite += (target - mood.excite) * (1 - Math.exp(-dt * rate));
   mood.beat += dt * mood.bpm / 60;
+  if (mood.playing && tempo.bpm) lockBeatClock(dt);
   mood.beatPulse *= Math.exp(-dt * 6);
   crowdUniforms.uExcite.value = mood.excite;
   crowdUniforms.uBeat.value = mood.beat;
   updateSpeakerDelays();
   updateCrowdNoise(dt);
+}
+
+// Steer the beat clock onto the tracked beat: the tempo, the phase, and beats 1 and 3 (even mood.beat) on the kicks
+function lockBeatClock(dt) {
+  mood.bpm = tempo.bpm;
+  const since = (heardTime() - tempo.lastBeat) * tempo.bpm / 60; // beats since a measured beat
+  const err = ((since - mood.beat) % 1 + 1.5) % 1 - 0.5;
+  mood.beat += err * (1 - Math.exp(-dt * 3));
+  const step = Math.sign(tempo.shift) * Math.min(Math.abs(tempo.shift), dt * 0.25); // slide over onto the kicks
+  mood.beat += step;
+  tempo.shift -= step;
 }
 
 // Spectrum levels for the side screens (10 bands, log-spaced), or null when nothing is playing
@@ -2002,7 +2474,7 @@ const play = { active: false, heading: 0, pitch: 0, moveX: 0, moveY: 0, walkPhas
 function blocked(x, z) {
   if (!onStage(x, z, PLAYER_RADIUS)) return true;
   if (obstacles.some(([x0, x1, z0, z1]) => x > x0 - PLAYER_RADIUS && x < x1 + PLAYER_RADIUS && z > z0 - PLAYER_RADIUS && z < z1 + PLAYER_RADIUS)) return true;
-  return Math.hypot(x - woman.position.x, z - woman.position.z) < 0.4 + PLAYER_RADIUS;
+  return [woman, bassist].some((p) => Math.hypot(x - p.position.x, z - p.position.z) < 0.4 + PLAYER_RADIUS);
 }
 
 // Walk cycle: swing legs and arms, easing in and out of it (moving: 0..1)
@@ -2246,7 +2718,7 @@ function stopPlay() {
   refreshPhoneUI();
 }
 
-window.__game = { play, human, rig, camera, renderer, mood, music, media, crowdNoise, vrPanel, guitarView, setGuitarFit, depthArrayTexture, renderGuitarCutout, lastGuitarMask, THREE }; // debug/test hook
+window.__game = { play, human, rig, camera, renderer, mood, music, media, crowdNoise, vrPanel, tempo, band, drummer, bassist, woman, surfers, surf, kit, drumHands, beater, playRandomSong, guitarView, setGuitarFit, depthArrayTexture, renderGuitarCutout, lastGuitarMask, THREE }; // debug/test hook
 
 const phoneUI = document.createElement('div');
 Object.assign(phoneUI.style, { position: 'fixed', top: '12px', left: '12px', display: 'flex', gap: '8px', zIndex: '999' });
@@ -2282,41 +2754,103 @@ renderer.xr.addEventListener('sessionstart', () => {
   if (play.active) vr.alignFrames = 2; // become him once the headset pose arrives
   else startPlay();
   phoneUI.style.display = 'none';
-  vrSign.visible = true;
+  stageMonitor.group.visible = true;
 });
 renderer.xr.addEventListener('sessionend', () => {
   phoneUI.style.display = 'flex';
   vrPanel.mesh.visible = false;
   vr.startMenuPending = false;
   lobby.exit();
-  vrSign.visible = false;
+  stageMonitor.group.visible = false;
   human.scale.setScalar(1);
   if (vr.startedPlay) stopPlay(); // back to the page as it was before entering VR
 });
 
-// In-headset instructions, on a small sign at the front of the stage
-const vrSign = (() => {
+// Stage monitor: a screen at the front edge of the stage, ahead of where you start, tilted up toward you. Shows the
+// song's progress and has Play/Pause and Next (a random other song); point a controller and pull the trigger.
+function playRandomSong() {
+  const others = music.songs.filter((s) => s !== music.current), pool = others.length ? others : music.songs;
+  if (!pool.length) { setMusicStatus('No songs yet. Add them with the Music button on the page.'); return; }
+  playSong(pool[Math.floor(Math.random() * pool.length)]);
+}
+const stageMonitor = (() => {
+  const W = 1024, H = 400, PW = 1.4, PH = PW * H / W, TILT = 0.45;
   const canvas = document.createElement('canvas');
-  canvas.width = 1024; canvas.height = 256;
+  canvas.width = W; canvas.height = H;
   const ctx = canvas.getContext('2d');
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  ctx.fillStyle = 'rgba(0,0,0,0.75)';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.fillStyle = '#fff';
-  ctx.textAlign = 'center';
-  ctx.font = 'bold 56px sans-serif';
-  ctx.fillText('Left stick: move  ·  Right stick: turn', 512, 100);
-  ctx.font = '48px sans-serif';
-  ctx.fillText('B or Y: music', 512, 180);
-  tex.needsUpdate = true;
-  const sign = new THREE.Mesh(new THREE.PlaneGeometry(1, 0.25), new THREE.MeshBasicMaterial({ map: tex, transparent: true, fog: false }));
-  sign.position.set(0, STAGE.h + 1.0, STAGE.zc + STAGE.d / 2 - 0.4); // just in front of the VR start spot
-  sign.rotation.set(0.35, Math.PI, 0); // faces the start spot (-z), tilted up toward the eyes
-  sign.visible = false;
-  scene.add(sign);
-  return sign;
+  const group = new THREE.Group();
+  group.position.set(human.position.x, STAGE.h, STAGE.front);
+  group.visible = false;
+  scene.add(group);
+  // screen: bottom edge on the deck just behind the lip, leaning back so its top overhangs the edge
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(PW, PH), new THREE.MeshBasicMaterial({ map: tex, fog: false, toneMapped: false }));
+  mesh.rotation.set(TILT, Math.PI, 0); // faces you (-z), tilted up toward your eyes
+  mesh.position.set(0, 0.03 + (PH / 2) * Math.cos(TILT), -0.12 + (PH / 2) * Math.sin(TILT));
+  group.add(mesh);
+  const housing = new THREE.Mesh(new THREE.BoxGeometry(PW + 0.08, PH + 0.08, 0.08), new THREE.MeshStandardMaterial({ color: 0x0c0c10, roughness: 0.6 }));
+  housing.rotation.copy(mesh.rotation);
+  housing.position.copy(mesh.position).add(new THREE.Vector3(0, -Math.sin(TILT), Math.cos(TILT)).multiplyScalar(0.045));
+  group.add(housing);
+  obstacles.push([group.position.x - PW / 2, group.position.x + PW / 2, STAGE.front - 0.2, STAGE.front]);
+
+  const monitor = { group, mesh, buttons: [], lastDraw: -1, dirty: true, size: { W, H } };
+  function button(x, y, w, h, label, action, highlight = false) {
+    ctx.fillStyle = highlight ? 'rgba(255,61,203,0.55)' : 'rgba(255,255,255,0.14)';
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(x, y, w, h);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 52px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, x + w / 2, y + h / 2, w - 20);
+    monitor.buttons.push({ x, y, w, h, label, action });
+  }
+  monitor.draw = () => {
+    monitor.buttons = [];
+    ctx.fillStyle = '#08080f';
+    ctx.fillRect(0, 0, W, H);
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 44px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(music.current ? music.current.name : 'Nothing playing', 36, 62, W - 300);
+    ctx.font = '40px sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText(`${fmt(media.currentTime)} / ${fmt(media.duration)}`, W - 36, 62);
+    // progress bar (press it to jump)
+    const frac = music.current && isFinite(media.duration) && media.duration > 0 ? media.currentTime / media.duration : 0;
+    ctx.fillStyle = 'rgba(255,255,255,0.2)';
+    ctx.fillRect(36, 88, W - 72, 40);
+    ctx.fillStyle = '#ff3dcb';
+    ctx.fillRect(36, 88, (W - 72) * frac, 40);
+    monitor.buttons.push({ x: 36, y: 80, w: W - 72, h: 56, label: 'seek', action: (u) => seekTo(u * media.duration) });
+    const playing = !!music.current && !media.paused && !media.ended;
+    button(36, 160, 464, 120, playing ? 'Pause' : 'Play', togglePause, playing);
+    button(524, 160, 464, 120, 'Next song', playRandomSong);
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    ctx.font = '32px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText(music.status || 'Left stick: move  ·  Right stick: turn  ·  B or Y: music', W / 2, 345, W - 72);
+    tex.needsUpdate = true;
+    monitor.dirty = false;
+  };
+  monitor.press = (uv) => {
+    const px = uv.x * W, py = (1 - uv.y) * H;
+    const hit = monitor.buttons.find((b) => px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h);
+    if (hit) hit.action((px - hit.x) / hit.w);
+    monitor.dirty = true;
+  };
+  monitor.update = (t) => {
+    if (group.visible && (monitor.dirty || t - monitor.lastDraw > 0.25)) { monitor.draw(); monitor.lastDraw = t; }
+  };
+  return monitor;
 })();
+window.__game.stageMonitor = stageMonitor;
 
 // ---------- Lobby: the pre-show screen you arrive in when you enter VR ----------
 // A dark room of its own with the start menu (song, guitar view, Play). The stadium is hidden while you're here;
@@ -2433,14 +2967,15 @@ renderer.setAnimationLoop(() => {
   const dt = Math.min(rawDt, 0.1);
   const t = clock.elapsedTime;
   updateMood(Math.min(rawDt, 0.5), t);
-  // Subtle idle sway
-  for (const [person, phase] of [[human, 0], [woman, 1.5]]) {
-    if (play.active && person === human) continue; // driven by the walk cycle
-    person.userData.armL.rotation.x = Math.sin(t * 1.2 + phase) * 0.05;
-    person.userData.armR.rotation.x = -Math.sin(t * 1.2 + phase) * 0.05;
+  // Subtle idle sway for you when nobody is driving the body
+  if (!play.active) {
+    human.userData.armL.rotation.x = Math.sin(t * 1.2) * 0.05;
+    human.userData.armR.rotation.x = -Math.sin(t * 1.2) * 0.05;
   }
+  updateBand(dt, t);
   updateVenue(t, dt);
   vrPanel.update(t);
+  stageMonitor.update(t);
   lobby.update(t);
   if (renderer.xr.isPresenting) {
     const input = readVRInput();

@@ -106,6 +106,31 @@ async function pressPanelButton(page, which) {
   await page.evaluate(() => __xrDevice.controllers.right.updateButtonValue('trigger', 0));
   await page.waitForTimeout(400);
 }
+// Same for the stage monitor's buttons, picked by label
+async function pressMonitorButton(page, label) {
+  await page.evaluate((label) => {
+    const { rig, camera, stageMonitor } = __game;
+    const THREE_V = camera.position.constructor, THREE_Q = camera.quaternion.constructor;
+    stageMonitor.draw();
+    const { W, H } = stageMonitor.size, { width: PW, height: PH } = stageMonitor.mesh.geometry.parameters;
+    const b = stageMonitor.buttons.find((x) => x.label === label);
+    const u = (b.x + b.w / 2) / W, v = 1 - (b.y + b.h / 2) / H;
+    stageMonitor.mesh.updateMatrixWorld();
+    const target = stageMonitor.mesh.localToWorld(new THREE_V((u - 0.5) * PW, (v - 0.5) * PH, 0));
+    rig.updateMatrixWorld();
+    const from = camera.position.clone();
+    const dir = rig.worldToLocal(target.clone()).sub(from).normalize();
+    const q = new THREE_Q().setFromUnitVectors(new THREE_V(0, 0, -1), dir);
+    const c = __xrDevice.controllers.right;
+    c.position.set(from.x, from.y, from.z);
+    c.quaternion.set(q.x, q.y, q.z, q.w);
+  }, label);
+  await page.waitForTimeout(600);
+  await page.evaluate(() => __xrDevice.controllers.right.updateButtonValue('trigger', 1));
+  await page.waitForTimeout(400);
+  await page.evaluate(() => __xrDevice.controllers.right.updateButtonValue('trigger', 0));
+  await page.waitForTimeout(400);
+}
 const pressB = async (page) => {
   await page.evaluate(() => __xrDevice.controllers.right.updateButtonValue('b-button', 1));
   await page.waitForTimeout(400);
@@ -165,6 +190,17 @@ test('Quest 3: entering VR puts you in the lobby with the start menu; choose a s
   expect(await page.evaluate(() => __game.vrPanel.mesh.visible)).toBe(false);
   // ...and you're in the stadium: lobby gone, crowd back
   expect(await page.evaluate(() => ({ lobby: __game.lobby.active, crowdShown: __game.vrPanel.mesh.parent.children.filter((c) => c.isInstancedMesh && c.visible).length > 0 }))).toEqual({ lobby: false, crowdShown: true });
+
+  // The stage monitor at the front edge of the stage: progress, Play/Pause, Next (a random other song)
+  expect(await page.evaluate(() => __game.stageMonitor.group.visible)).toBe(true);
+  await pressMonitorButton(page, 'Pause');
+  await expect.poll(() => page.evaluate(() => __game.media.paused)).toBe(true);
+  await pressMonitorButton(page, 'Play');
+  await expect.poll(() => page.evaluate(() => __game.media.paused)).toBe(false);
+  await pressMonitorButton(page, 'Next song');
+  await expect.poll(() => page.evaluate(() => __game.music.current && __game.music.current.name), { timeout: 15000 }).toBe('First Song');
+  await pressMonitorButton(page, 'Next song');
+  await expect.poll(() => page.evaluate(() => __game.music.current && __game.music.current.name), { timeout: 15000 }).toBe('Second Song');
 
   // B: the music controls, where picking another song plays it right away
   await pressB(page);
