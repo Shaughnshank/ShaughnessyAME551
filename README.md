@@ -29,6 +29,8 @@ Built with [three.js](https://threejs.org/) and WebXR as a single page (`index.h
 
 The game is designed to be played with **hands only**: put the controllers down and hold your guitar. Controllers also work if you pick them up.
 
+| Action | How |
+|---|---|
 | Press a menu or screen button | Point at it with your hand and **pinch** quickly. A ray and cursor show where you're pointing. Long pinches, like holding a pick, are ignored. |
 | Fire pyro or fireworks | **Touch** the PYRO or FIREWORKS button on the console at your right hand side. |
 | Move around the stage | Walk and turn in your room. With controllers, the left stick moves and the right stick turns. |
