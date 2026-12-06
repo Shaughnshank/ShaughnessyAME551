@@ -22,7 +22,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
-import { XRHandModelFactory } from 'three/addons/webxr/XRHandModelFactory.js';
 import { StereoEffect } from 'three/addons/effects/StereoEffect.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
@@ -928,6 +927,8 @@ const reachLeg = (leg, target, pole) => reach(leg, LEG.upper, LEG.lower, target,
 
 // You (the guitarist) stage left of center, the singer front and center
 const human = createHuman();
+// No arms or hands: in VR you see your real hands (and guitar) instead, and his would get in the way
+human.userData.armL.visible = human.userData.armR.visible = false;
 human.position.set(-2.2, STAGE.h, SPOT_Z);
 human.lookAt(human.position.x, STAGE.h, 3);
 scene.add(human);
@@ -1168,7 +1169,6 @@ function updateBand(dt, t) {
 const raycaster = new THREE.Raycaster();
 const tempMatrix = new THREE.Matrix4();
 const modelFactory = new XRControllerModelFactory();
-const handFactory = new XRHandModelFactory();
 const uiSurfaces = [];
 const PRESS_TIME = 1.2; // seconds
 
@@ -1233,11 +1233,8 @@ for (let i = 0; i < 2; i++) {
   grip.addEventListener('disconnected', (e) => { if (!(e.data && e.data.hand)) modelRelay.dispatchEvent({ type: 'disconnected', data: e.data }); });
   rig.add(grip);
 
-  // Tracked hands get a hand model, so you can see what you're pointing with (on the guitar, the guitar view shows
-  // your real hands instead)
-  const hand = renderer.xr.getHand(i);
-  hand.add(handFactory.createHandModel(hand, 'mesh'));
-  rig.add(hand);
+  // Tracked hands: no model drawn (you see your real hands), but their joints drive the effects console's touch buttons
+  rig.add(renderer.xr.getHand(i));
 }
 
 // Each frame: ray and cursor for whatever each hand/controller points at, and the button highlight

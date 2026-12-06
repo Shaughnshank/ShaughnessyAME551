@@ -47,6 +47,8 @@ test('Quest 3: VR starts as him (no spectator mode); left stick walks, right sti
   await expect.poll(async () => (await state(page)).playing, { timeout: 20000 }).toBe(true);
   await headInBody(page);
   expect(Math.abs((await state(page)).heading)).toBeLessThan(0.2); // facing +z, toward the crowd
+  // His arms and hands are gone: you see your real ones
+  expect(await page.evaluate(() => [__game.human.userData.armL, __game.human.userData.armR].some((a) => a.visible))).toBe(false);
 
   // Leave the lobby (Play on the start menu) to get into the stadium
   await expect.poll(() => page.evaluate(() => __game.lobby.active), { timeout: 15000 }).toBe(true);
