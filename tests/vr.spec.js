@@ -48,6 +48,11 @@ test('Quest 3: VR starts as him; A/X toggles spectating; left stick walks, right
   await headInBody(page);
   expect(Math.abs((await state(page)).heading)).toBeLessThan(0.2); // facing +z, toward the crowd
 
+  // Leave the lobby (Play on the start menu) to get into the stadium
+  await expect.poll(() => page.evaluate(() => __game.lobby.active), { timeout: 15000 }).toBe(true);
+  await page.evaluate(() => __game.vrPanel.startShow());
+  await expect.poll(() => page.evaluate(() => __game.lobby.active)).toBe(false);
+
   // A: spectate from center stage, near the front
   await pressA(page);
   await expect.poll(async () => (await state(page)).playing).toBe(false);
@@ -117,7 +122,7 @@ const pressB = async (page) => {
   await page.waitForTimeout(400);
 };
 
-test('Quest 3: entering VR shows the start menu; choose a song, guitar view, Play starts the song; B then opens the music controls', async ({ page }) => {
+test('Quest 3: entering VR puts you in the lobby with the start menu; choose a song, guitar view, Play drops you into the stadium with the song playing; B then opens the music controls', async ({ page }) => {
   test.setTimeout(180000);
   const { makeSong } = require('./song');
   const errors = [];
@@ -132,8 +137,15 @@ test('Quest 3: entering VR shows the start menu; choose a song, guitar view, Pla
   await page.getByRole('button', { name: 'ENTER VR' }).click();
   await headInBody(page);
 
-  // The start menu appears by itself, about 0.9m in front of the headset, with nothing playing yet
+  // You arrive in the lobby: the stadium is hidden and the start menu is about 0.9m in front of you, nothing playing
   await expect.poll(() => page.evaluate(() => __game.vrPanel.mesh.visible && __game.vrPanel.mode), { timeout: 15000 }).toBe('start');
+  expect(await page.evaluate(() => ({ lobby: __game.lobby.active, crowdShown: __game.vrPanel.mesh.parent.children.filter((c) => c.isInstancedMesh && c.visible).length }))).toEqual({ lobby: true, crowdShown: 0 });
+  // walking is off in the lobby
+  const before = await state(page);
+  await page.evaluate(() => __xrDevice.controllers.left.updateAxes('thumbstick', 0, -1));
+  await page.waitForTimeout(1500);
+  await page.evaluate(() => __xrDevice.controllers.left.updateAxes('thumbstick', 0, 0));
+  expect(Math.abs((await state(page)).body.z - before.body.z)).toBeLessThan(0.05);
   const distance = await page.evaluate(() => {
     const { rig, camera, vrPanel } = __game;
     rig.updateMatrixWorld();
@@ -160,6 +172,8 @@ test('Quest 3: entering VR shows the start menu; choose a song, guitar view, Pla
   await expect.poll(() => page.evaluate(() => __game.music.current && __game.music.current.name), { timeout: 15000 }).toBe('Second Song');
   await expect.poll(() => page.evaluate(() => __game.media.currentTime), { timeout: 20000 }).toBeGreaterThan(0.5);
   expect(await page.evaluate(() => __game.vrPanel.mesh.visible)).toBe(false);
+  // ...and you're in the stadium: lobby gone, crowd back
+  expect(await page.evaluate(() => ({ lobby: __game.lobby.active, crowdShown: __game.vrPanel.mesh.parent.children.filter((c) => c.isInstancedMesh && c.visible).length > 0 }))).toEqual({ lobby: false, crowdShown: true });
 
   // B: the music controls, where picking another song plays it right away
   await pressB(page);

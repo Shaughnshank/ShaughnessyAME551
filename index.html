@@ -1328,11 +1328,7 @@ const vrPanel = (() => {
   function drawStart() {
     ctx.fillStyle = '#fff';
     ctx.font = 'bold 56px sans-serif';
-    ctx.fillText('Stadium Show', 40, 80);
-    ctx.font = '28px sans-serif';
-    ctx.textAlign = 'right';
-    ctx.fillText('B or Y: hide', W - 40, 72);
-    ctx.textAlign = 'left';
+    ctx.fillText('Ready to play?', 40, 80);
     ctx.font = '30px sans-serif';
     ctx.fillText('Choose a song', 40, 140);
     if (!panel.selected && music.songs.length) panel.selected = music.songs[0];
@@ -1352,13 +1348,14 @@ const vrPanel = (() => {
     ctx.textBaseline = 'alphabetic';
     ctx.fillText('Point a controller (or pinch) and pull the trigger to choose', W / 2, 840);
   }
-  // Play: start the chosen song from the beginning and get the menu out of the way
+  // Play: start the chosen song from the beginning, leave the lobby, and get the menu out of the way
   panel.startShow = () => {
     const song = panel.selected || music.songs[0];
     if (!song) { setMusicStatus('No songs yet. Add them with the Music button on the page before entering VR.'); return; }
     panel.mode = 'music';
     mesh.visible = false;
     playSong(song);
+    lobby.exit(); // drop into the stadium
   };
 
   panel.draw = () => {
@@ -2157,7 +2154,7 @@ document.body.appendChild(phoneUI);
 renderer.xr.addEventListener('sessionstart', () => {
   stopPhone();
   vr.frames = 0;
-  vr.startMenuPending = true; // shown once the headset pose has arrived
+  vr.startMenuPending = true; // the lobby opens once the headset pose has arrived
   vr.startedPlay = !play.active;
   if (play.active) vr.alignFrames = 2; // become him once the headset pose arrives
   else startPlay();
@@ -2168,6 +2165,7 @@ renderer.xr.addEventListener('sessionend', () => {
   phoneUI.style.display = 'flex';
   vrPanel.mesh.visible = false;
   vr.startMenuPending = false;
+  lobby.exit();
   vrSign.visible = false;
   human.scale.setScalar(1);
   if (vr.startedPlay) stopPlay(); // back to the page as it was before entering VR
@@ -2201,6 +2199,107 @@ const vrSign = (() => {
   return sign;
 })();
 
+// ---------- Lobby: the pre-show screen you arrive in when you enter VR ----------
+// A dark room of its own with the start menu (song, guitar view, Play). The stadium is hidden while you're here;
+// Play hides the lobby and drops you onto the stage with the song starting. Your body and the guitar view stay on,
+// so you can check your real guitar before the show.
+const lobby = (() => {
+  const group = new THREE.Group();
+  group.visible = false;
+  scene.add(group);
+
+  // glowing spot on the floor
+  const glowCanvas = document.createElement('canvas');
+  glowCanvas.width = glowCanvas.height = 256;
+  const gctx = glowCanvas.getContext('2d');
+  const grad = gctx.createRadialGradient(128, 128, 0, 128, 128, 128);
+  grad.addColorStop(0, 'rgba(255,61,203,0.55)');
+  grad.addColorStop(0.6, 'rgba(90,40,200,0.25)');
+  grad.addColorStop(1, 'rgba(0,0,0,0)');
+  gctx.fillStyle = grad;
+  gctx.fillRect(0, 0, 256, 256);
+  const glowTex = new THREE.CanvasTexture(glowCanvas);
+  glowTex.colorSpace = THREE.SRGBColorSpace;
+  const floor = new THREE.Mesh(new THREE.CircleGeometry(3, 48), new THREE.MeshBasicMaterial({ map: glowTex, transparent: true, depthWrite: false, fog: false }));
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.y = 0.01;
+  group.add(floor);
+
+  // big title ahead of you
+  const titleCanvas = document.createElement('canvas');
+  titleCanvas.width = 1024; titleCanvas.height = 256;
+  const tctx = titleCanvas.getContext('2d');
+  tctx.fillStyle = '#fff';
+  tctx.textAlign = 'center';
+  tctx.textBaseline = 'middle';
+  tctx.font = 'bold 130px sans-serif';
+  tctx.shadowColor = '#ff3dcb';
+  tctx.shadowBlur = 40;
+  tctx.fillText('STADIUM SHOW', 512, 128, 940); // leave room for the glow
+  const titleTex = new THREE.CanvasTexture(titleCanvas);
+  titleTex.colorSpace = THREE.SRGBColorSpace;
+  const title = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 0.6), new THREE.MeshBasicMaterial({ map: titleTex, transparent: true, depthWrite: false, fog: false }));
+  title.rotation.y = Math.PI; // the group's +z is ahead of you; the plane faces back toward you
+  group.add(title);
+
+  // slow colored beams turning around you
+  const beams = [];
+  for (let i = 0; i < 6; i++) {
+    const pivot = new THREE.Group();
+    const a = (i / 6) * Math.PI * 2;
+    pivot.position.set(Math.sin(a) * 4, 6, Math.cos(a) * 4);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.07, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
+    pivot.add(new THREE.Mesh(beamGeo(8, 1.2), mat));
+    group.add(pivot);
+    beams.push({ pivot, mat, phase: i * 1.1, hue: i / 6 });
+  }
+
+  // its own light, since the stadium's are off while you're here (controller models need some)
+  group.add(new THREE.HemisphereLight(0x8899ff, 0x221133, 1.2));
+
+  const state = { active: false, group, hidden: new Map(), fog: null };
+
+  // Show the lobby around where you stand, facing the way you're looking, with the start menu in front
+  state.enter = () => {
+    if (state.active) return;
+    state.active = true;
+    const heading = readHead();
+    group.position.set(_head.x, rig.position.y, _head.z);
+    group.rotation.y = heading;
+    title.position.set(0, _head.y - rig.position.y + 0.75, 3.2); // above and well behind the menu
+    const keep = new Set([group, rig, skyDome, vrPanel.mesh, human]);
+    state.hidden.clear();
+    for (const child of scene.children) {
+      if (keep.has(child)) continue;
+      state.hidden.set(child, child.visible); // remembered, so things that manage their own visibility come back right
+      child.visible = false;
+    }
+    state.fog = scene.fog;
+    scene.fog = null;
+    group.visible = true;
+    vrPanel.openStartMenu();
+  };
+  // Back to the stadium
+  state.exit = () => {
+    if (!state.active) return;
+    state.active = false;
+    for (const [child, visible] of state.hidden) child.visible = visible;
+    state.hidden.clear();
+    scene.fog = state.fog;
+    group.visible = false;
+  };
+  state.update = (t) => {
+    if (!state.active) return;
+    for (const b of beams) {
+      b.pivot.rotation.x = Math.sin(t * 0.3 + b.phase) * 0.35;
+      b.pivot.rotation.z = Math.cos(t * 0.25 + b.phase) * 0.35;
+      b.mat.color.setHSL((b.hue + t * 0.02) % 1, 1, 0.5);
+    }
+  };
+  return state;
+})();
+window.__game.lobby = lobby;
+
 // ---------- Resize + render loop ----------
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
@@ -2223,8 +2322,13 @@ renderer.setAnimationLoop(() => {
   }
   updateVenue(t, dt);
   vrPanel.update(t);
+  lobby.update(t);
   if (renderer.xr.isPresenting) {
     const input = readVRInput();
+    if (lobby.active) { // in the lobby you only turn around and use the menu
+      input.moveX = input.moveY = 0;
+      input.toggle = input.menu = false;
+    }
     if (input.toggle && !vr.toggleHeld) (play.active ? stopPlay : startPlay)();
     vr.toggleHeld = input.toggle;
     if (input.menu && !vr.menuHeld) vrPanel.toggle();
@@ -2233,7 +2337,7 @@ renderer.setAnimationLoop(() => {
     if (play.active) updateVRPlay(dt, t, input);
     if (vr.startMenuPending && vr.frames > 3 && vr.alignFrames === 0) { // pose is in and you're in his body
       vr.startMenuPending = false;
-      vrPanel.openStartMenu();
+      lobby.enter();
     }
   } else if (play.active) {
     updatePlay(dt, t);
